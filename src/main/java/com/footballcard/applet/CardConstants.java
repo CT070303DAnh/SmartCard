@@ -21,6 +21,7 @@ public final class CardConstants {
     public static final byte INS_CHANGE_PIN         = (byte) 0x11;
     public static final byte INS_UNBLOCK_PIN        = (byte) 0x12; // Dung PUK mo khoa & dat lai PIN
     public static final byte INS_LOCK_CARD          = (byte) 0x13; // Khoa the khan cap (bao mat the)
+    public static final byte INS_CHANGE_PUK         = (byte) 0x14; // Doi ma PUK (xac thuc PUK cu -> dat PUK moi)
 
     // ===== INS: THONG TIN CA NHAN (MA HOA AES-128) =====
     public static final byte INS_SET_PERSONAL_INFO  = (byte) 0x20;
@@ -69,4 +70,5 @@ public final class CardConstants {
     public static final short SW_INVALID_AMOUNT            = (short) 0x6A03;
     public static final short SW_DATA_TOO_LARGE            = (short) 0x6A84;
     public static final short SW_WRONG_PUK                 = (short) 0x6984;
+    public static final short SW_PUK_LOCKED                = (short) 0x6985;
 }

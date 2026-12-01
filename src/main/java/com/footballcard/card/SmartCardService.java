@@ -93,6 +93,7 @@ public class SmartCardService {
 
     public void changePin(String newPin) throws CardException {
         requireCard();
+        validatePinFormat(newPin, "Mã PIN mới");
         byte[] data = newPin.getBytes(StandardCharsets.US_ASCII);
         ResponseAPDU resp = send(CardConstants.INS_CHANGE_PIN, 0x00, 0x00, data);
         checkSW(resp, "Đổi mã PIN thất bại");
@@ -100,8 +101,52 @@ public class SmartCardService {
         verifyPin(newPin);
     }
 
+    public void changePin(String oldPin, String newPin) throws CardException {
+        requireCard();
+        if (oldPin == null || oldPin.isEmpty()) {
+            throw new CardException("Vui lòng nhập mã PIN hiện tại!", 0x6A80);
+        }
+        validatePinFormat(newPin, "Mã PIN mới");
+        if (newPin.equals(oldPin)) {
+            throw new CardException("Mã PIN mới phải khác mã PIN hiện tại!", 0x6A80);
+        }
+        verifyPin(oldPin);
+        changePin(newPin);
+    }
+
+    public void changePuk(String oldPuk, String newPuk) throws CardException {
+        requireCard();
+        if (oldPuk == null || oldPuk.isEmpty() || oldPuk.length() > CardConstants.PUK_MAX_SIZE) {
+            throw new CardException("Mã PUK hiện tại không hợp lệ!", 0x6A80);
+        }
+        validatePukFormat(newPuk, "Mã PUK mới");
+        if (newPuk.equals(oldPuk)) {
+            throw new CardException("Mã PUK mới phải khác mã PUK hiện tại!", 0x6A80);
+        }
+        byte[] oldPukBytes = oldPuk.getBytes(StandardCharsets.US_ASCII);
+        byte[] newPukBytes = newPuk.getBytes(StandardCharsets.US_ASCII);
+        byte[] payload = new byte[1 + oldPukBytes.length + 1 + newPukBytes.length];
+        payload[0] = (byte) oldPukBytes.length;
+        System.arraycopy(oldPukBytes, 0, payload, 1, oldPukBytes.length);
+        payload[1 + oldPukBytes.length] = (byte) newPukBytes.length;
+        System.arraycopy(newPukBytes, 0, payload, 2 + oldPukBytes.length, newPukBytes.length);
+
+        ResponseAPDU resp = send(CardConstants.INS_CHANGE_PUK, 0x00, 0x00, payload);
+        if (resp.getSW() == (CardConstants.SW_PUK_LOCKED & 0xFFFF)) {
+            throw new CardException("Mã PUK đã bị KHÓA do nhập sai quá 5 lần!", resp.getSW());
+        }
+        if (resp.getSW() == (CardConstants.SW_WRONG_PUK & 0xFFFF)) {
+            throw new CardException("Mã PUK hiện tại không chính xác!", resp.getSW());
+        }
+        checkSW(resp, "Đổi mã PUK thất bại");
+    }
+
     public void unblockPinWithPuk(String puk, String newPin) throws CardException {
         requireCard();
+        if (puk == null || puk.isEmpty() || puk.length() > CardConstants.PUK_MAX_SIZE) {
+            throw new CardException("Mã PUK không hợp lệ!", 0x6A80);
+        }
+        validatePinFormat(newPin, "Mã PIN đặt lại");
         byte[] pukBytes = puk.getBytes(StandardCharsets.US_ASCII);
         byte[] pinBytes = newPin.getBytes(StandardCharsets.US_ASCII);
         byte[] payload = new byte[1 + pukBytes.length + 1 + pinBytes.length];
@@ -111,11 +156,26 @@ public class SmartCardService {
         System.arraycopy(pinBytes, 0, payload, 2 + pukBytes.length, pinBytes.length);
 
         ResponseAPDU resp = send(CardConstants.INS_UNBLOCK_PIN, 0x00, 0x00, payload);
+        if (resp.getSW() == (CardConstants.SW_PUK_LOCKED & 0xFFFF)) {
+            throw new CardException("Mã PUK đã bị KHÓA do nhập sai quá 5 lần!", resp.getSW());
+        }
         if (resp.getSW() == (CardConstants.SW_WRONG_PUK & 0xFFFF)) {
             throw new CardException("Mã PUK không chính xác!", resp.getSW());
         }
         checkSW(resp, "Mở khóa thẻ bằng PUK thất bại");
         pinVerifiedSession = false;
+    }
+
+    private static void validatePinFormat(String pin, String label) throws CardException {
+        if (pin == null || pin.length() < 4 || pin.length() > CardConstants.PIN_MAX_SIZE) {
+            throw new CardException(label + " phải có từ 4 đến " + CardConstants.PIN_MAX_SIZE + " ký tự!", 0x6700);
+        }
+    }
+
+    private static void validatePukFormat(String puk, String label) throws CardException {
+        if (puk == null || puk.length() < 4 || puk.length() > CardConstants.PUK_MAX_SIZE) {
+            throw new CardException(label + " phải có từ 4 đến " + CardConstants.PUK_MAX_SIZE + " ký tự!", 0x6700);
+        }
     }
 
     public void lockCardEmergency() throws CardException {
@@ -220,6 +280,7 @@ public class SmartCardService {
         summary.tierCode = bb.get();
         summary.locked = bb.get() == 1;
         summary.pinTriesRemaining = bb.get() & 0xFF;
+        summary.pukTriesRemaining = bb.hasRemaining() ? (bb.get() & 0xFF) : CardConstants.PUK_TRY_LIMIT;
         return summary;
     }
 

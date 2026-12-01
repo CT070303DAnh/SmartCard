@@ -44,6 +44,47 @@ public class FootballMemberAppletTest {
     }
 
     @Test
+    void testChangePinWithOldPinVerification() throws Exception {
+        // Sai PIN cu -> khong cho doi va tru so lan thu
+        assertThrows(SmartCardService.CardException.class, () -> card.changePin("000000", "654321"));
+        assertEquals(2, card.getSummary().pinTriesRemaining);
+
+        // Doi PIN thanh cong voi PIN cu dung
+        card.changePin("123456", "654321");
+        assertTrue(card.isPinVerifiedSession());
+        assertEquals(CardConstants.PIN_TRY_LIMIT, card.getSummary().pinTriesRemaining);
+
+        // PIN cu khong con hieu luc, PIN moi hoat dong
+        assertThrows(SmartCardService.CardException.class, () -> card.verifyPin("123456"));
+        card.verifyPin("654321");
+        assertTrue(card.isPinVerifiedSession());
+    }
+
+    @Test
+    void testChangePukAndUnblockWithNewPuk() throws Exception {
+        // Sai PUK cu -> nem SW_WRONG_PUK va tru so lan thu PUK
+        SmartCardService.CardException wrongPuk = assertThrows(
+                SmartCardService.CardException.class, () -> card.changePuk("00000000", "99999999"));
+        assertEquals(CardConstants.SW_WRONG_PUK & 0xFFFF, wrongPuk.sw);
+        assertEquals(CardConstants.PUK_TRY_LIMIT - 1, card.getSummary().pukTriesRemaining);
+
+        // Doi PUK thanh cong -> reset so lan thu PUK ve 5
+        card.changePuk("88888888", "99999999");
+        assertEquals(CardConstants.PUK_TRY_LIMIT, card.getSummary().pukTriesRemaining);
+
+        // Khoa the, thu mo khoa bang PUK cu -> that bai
+        card.lockCardEmergency();
+        assertTrue(card.getSummary().locked);
+        assertThrows(SmartCardService.CardException.class, () -> card.unblockPinWithPuk("88888888", "246810"));
+
+        // Mo khoa bang PUK moi -> thanh cong va xac thuc duoc PIN moi
+        card.unblockPinWithPuk("99999999", "246810");
+        card.verifyPin("246810");
+        assertTrue(card.isPinVerifiedSession());
+        assertFalse(card.getSummary().locked);
+    }
+
+    @Test
     void testAesEncryptedPersonalInfo() throws Exception {
         card.verifyPin("123456");
 

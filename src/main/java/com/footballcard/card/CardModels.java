@@ -64,6 +64,7 @@ public final class CardModels {
         public byte tierCode;
         public boolean locked;
         public int pinTriesRemaining;
+        public int pukTriesRemaining;
 
         public String getTierName() {
             switch (tierCode) {

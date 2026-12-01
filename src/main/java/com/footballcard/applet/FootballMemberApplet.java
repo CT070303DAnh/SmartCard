@@ -148,6 +148,9 @@ public class FootballMemberApplet extends Applet {
             case CardConstants.INS_LOCK_CARD:
                 lockCard();
                 break;
+            case CardConstants.INS_CHANGE_PUK:
+                changePuk(apdu);
+                break;
 
             // --- Thong tin ca nhan (AES) ---
             case CardConstants.INS_SET_CARD_ID:
@@ -247,6 +250,9 @@ public class FootballMemberApplet extends Applet {
      * Data format: [1 byte pukLen][pukBytes...][1 byte newPinLen][newPinBytes...]
      */
     private void unblockPin(APDU apdu) {
+        if (puk.getTriesRemaining() == 0) {
+            ISOException.throwIt(CardConstants.SW_PUK_LOCKED);
+        }
         byte[] buf = apdu.getBuffer();
         short len = apdu.setIncomingAndReceive();
         if (len < 6) {
@@ -258,6 +264,9 @@ public class FootballMemberApplet extends Applet {
             ISOException.throwIt(ISO7816.SW_WRONG_DATA);
         }
         if (!puk.check(buf, offset, pukLen)) {
+            if (puk.getTriesRemaining() == 0) {
+                ISOException.throwIt(CardConstants.SW_PUK_LOCKED);
+            }
             ISOException.throwIt(CardConstants.SW_WRONG_PUK);
         }
         offset += pukLen;
@@ -268,6 +277,38 @@ public class FootballMemberApplet extends Applet {
         pin.update(buf, offset, newPinLen);
         pin.resetAndUnblock();
         cardLocked = false;
+    }
+
+    /**
+     * Data format: [1 byte oldPukLen][oldPukBytes...][1 byte newPukLen][newPukBytes...]
+     */
+    private void changePuk(APDU apdu) {
+        if (puk.getTriesRemaining() == 0) {
+            ISOException.throwIt(CardConstants.SW_PUK_LOCKED);
+        }
+        byte[] buf = apdu.getBuffer();
+        short len = apdu.setIncomingAndReceive();
+        if (len < 10) {
+            ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
+        }
+        short offset = ISO7816.OFFSET_CDATA;
+        byte oldPukLen = buf[offset++];
+        if (oldPukLen <= 0 || oldPukLen > CardConstants.PUK_MAX_SIZE || (short) (1 + oldPukLen + 1) > len) {
+            ISOException.throwIt(ISO7816.SW_WRONG_DATA);
+        }
+        if (!puk.check(buf, offset, oldPukLen)) {
+            if (puk.getTriesRemaining() == 0) {
+                ISOException.throwIt(CardConstants.SW_PUK_LOCKED);
+            }
+            ISOException.throwIt(CardConstants.SW_WRONG_PUK);
+        }
+        offset += oldPukLen;
+        byte newPukLen = buf[offset++];
+        if (newPukLen < 4 || newPukLen > CardConstants.PUK_MAX_SIZE || (short) (offset - ISO7816.OFFSET_CDATA + newPukLen) != len) {
+            ISOException.throwIt(ISO7816.SW_WRONG_DATA);
+        }
+        puk.update(buf, offset, newPukLen);
+        puk.resetAndUnblock();
     }
 
     private void lockCard() {
@@ -437,13 +478,14 @@ public class FootballMemberApplet extends Applet {
     }
 
     /**
-     * Response (15 bytes):
+     * Response (16 bytes):
      * [0..3]  balance (int)
      * [4..7]  loyaltyPoints (int)
      * [8..11] totalSpent (int)
      * [12]    tier (0..3)
      * [13]    cardLocked (0 or 1)
      * [14]    pinTriesRemaining
+     * [15]    pukTriesRemaining
      */
     private void getSummary(APDU apdu) {
         byte[] buf = apdu.getBuffer();
@@ -453,7 +495,8 @@ public class FootballMemberApplet extends Applet {
         buf[12] = computeTier();
         buf[13] = (byte) (cardLocked ? 1 : 0);
         buf[14] = pin.getTriesRemaining();
-        apdu.setOutgoingAndSend((short) 0, (short) 15);
+        buf[15] = puk.getTriesRemaining();
+        apdu.setOutgoingAndSend((short) 0, (short) 16);
     }
 
     private void getTxHistory(APDU apdu) {

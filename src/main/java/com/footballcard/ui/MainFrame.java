@@ -68,6 +68,10 @@ public class MainFrame extends JFrame {
     // Tab 5: Bảo mật (PIN / PUK / RSA)
     private JPasswordField txtPinVerify;
     private JPasswordField txtNewPin;
+    private JPasswordField txtConfirmNewPin;
+    private JPasswordField txtOldPuk;
+    private JPasswordField txtNewPuk;
+    private JPasswordField txtConfirmNewPuk;
     private JPasswordField txtPuk;
     private JPasswordField txtResetPin;
     private JTextArea txtRsaOutput;
@@ -188,7 +192,7 @@ public class MainFrame extends JFrame {
         lblVisualBalance = makeCardLabel("Số dư: 0 VND", 18, Font.BOLD, new Color(255, 215, 64));
         lblVisualPoints = makeCardLabel("Điểm tích lũy: 0 điểm", 14, Font.BOLD, Color.WHITE);
         lblVisualSpent = makeCardLabel("Tổng chi tiêu: 0 VND", 12, Font.PLAIN, new Color(200, 220, 240));
-        lblVisualTries = makeCardLabel("Số lần thử PIN còn: 3", 12, Font.PLAIN, new Color(255, 180, 180));
+        lblVisualTries = makeCardLabel("Số lần thử PIN: 3 | PUK: 5", 12, Font.PLAIN, new Color(255, 180, 180));
 
         cardBox.add(title);
         cardBox.add(Box.createVerticalStrut(10));
@@ -215,7 +219,7 @@ public class MainFrame extends JFrame {
                 + "2. Bấm 'Nhập PIN nhanh' (mặc định: 123456)\n"
                 + "3. Tab 1: Ghi thông tin & xem mã hóa AES\n"
                 + "4. Tab 2/3/4: Nạp tiền, Thanh toán, Đổi quà\n"
-                + "5. Tab 5: Thử sai PIN 3 lần -> Mở bằng PUK (88888888) & Kiểm tra RSA"
+                + "5. Tab 5: Đổi PIN/PUK, thử sai PIN 3 lần -> Mở bằng PUK (88888888) & Kiểm tra RSA"
         );
         guide.setEditable(false);
         guide.setLineWrap(true);
@@ -441,24 +445,48 @@ public class MainFrame extends JFrame {
         JPanel root = new JPanel(new BorderLayout(10, 10));
         root.setBorder(new EmptyBorder(10, 10, 10, 10));
 
-        JPanel grid = new JPanel(new GridLayout(1, 3, 10, 10));
+        JPanel grid = new JPanel(new GridLayout(2, 2, 10, 10));
 
         // Hộp 1: Xác thực & Đổi PIN
-        JPanel pinBox = new JPanel(new GridLayout(5, 1, 6, 6));
-        pinBox.setBorder(new TitledBorder("Xác thực & Đổi PIN"));
+        JPanel pinBox = new JPanel(new GridLayout(4, 1, 6, 4));
+        pinBox.setBorder(new TitledBorder("Xác thực & Đổi mã PIN"));
         txtPinVerify = new JPasswordField("123456");
         JButton btnVerify = new JButton("Xác thực PIN");
         btnVerify.addActionListener(e -> doVerifyPin(new String(txtPinVerify.getPassword())));
         txtNewPin = new JPasswordField();
-        JButton btnChangePin = new JButton("Đổi sang PIN mới");
+        txtConfirmNewPin = new JPasswordField();
+        JButton btnChangePin = new JButton("Đổi mã PIN");
+        btnChangePin.setBackground(new Color(25, 135, 84));
+        btnChangePin.setForeground(Color.BLACK);
         btnChangePin.addActionListener(e -> onChangePin());
-        pinBox.add(labeled("PIN hiện tại (mặc định 123456):", txtPinVerify));
-        pinBox.add(btnVerify);
-        pinBox.add(labeled("PIN mới (4-8 ký tự):", txtNewPin));
-        pinBox.add(btnChangePin);
 
-        // Hộp 2: Mở khóa PUK & Khóa khẩn cấp
-        JPanel pukBox = new JPanel(new GridLayout(5, 1, 6, 6));
+        JPanel pinBtnRow = new JPanel(new GridLayout(1, 2, 6, 0));
+        pinBtnRow.add(btnVerify);
+        pinBtnRow.add(btnChangePin);
+
+        pinBox.add(labeled("PIN hiện tại (mặc định 123456):", txtPinVerify));
+        pinBox.add(labeled("PIN mới (4-8 ký tự):", txtNewPin));
+        pinBox.add(labeled("Xác nhận PIN mới:", txtConfirmNewPin));
+        pinBox.add(pinBtnRow);
+
+        // Hộp 2: Đổi mã PUK
+        JPanel changePukBox = new JPanel(new GridLayout(4, 1, 6, 4));
+        changePukBox.setBorder(new TitledBorder("Đổi mã PUK"));
+        txtOldPuk = new JPasswordField("88888888");
+        txtNewPuk = new JPasswordField();
+        txtConfirmNewPuk = new JPasswordField();
+        JButton btnChangePuk = new JButton("Đổi mã PUK");
+        btnChangePuk.setBackground(new Color(255, 193, 7));
+        btnChangePuk.setForeground(Color.BLACK);
+        btnChangePuk.addActionListener(e -> onChangePuk());
+
+        changePukBox.add(labeled("PUK hiện tại (mặc định 88888888):", txtOldPuk));
+        changePukBox.add(labeled("PUK mới (4-8 ký tự):", txtNewPuk));
+        changePukBox.add(labeled("Xác nhận PUK mới:", txtConfirmNewPuk));
+        changePukBox.add(btnChangePuk);
+
+        // Hộp 3: Mở khóa PUK & Khóa khẩn cấp
+        JPanel pukBox = new JPanel(new GridLayout(4, 1, 6, 4));
         pukBox.setBorder(new TitledBorder("Mở khóa PUK & Khóa khẩn cấp"));
         txtPuk = new JPasswordField("88888888");
         txtResetPin = new JPasswordField("123456");
@@ -468,12 +496,12 @@ public class MainFrame extends JFrame {
         btnLock.setBackground(new Color(220, 53, 69));
         btnLock.setForeground(Color.BLACK);
         btnLock.addActionListener(e -> onLockCard());
-        pukBox.add(labeled("Mã PUK Admin (mặc định 88888888):", txtPuk));
-        pukBox.add(labeled("PIN đặt lại:", txtResetPin));
+        pukBox.add(labeled("Mã PUK Admin:", txtPuk));
+        pukBox.add(labeled("PIN đặt lại (4-8 ký tự):", txtResetPin));
         pukBox.add(btnUnblock);
         pukBox.add(btnLock);
 
-        // Hộp 3: Xác thực RSA
+        // Hộp 4: Xác thực RSA
         JPanel rsaBox = new JPanel(new GridLayout(3, 1, 6, 6));
         rsaBox.setBorder(new TitledBorder("Xác thực thẻ thật (RSA-1024)"));
         JButton btnVerifyRsa = new JButton("Chạy Challenge-Response RSA");
@@ -489,18 +517,20 @@ public class MainFrame extends JFrame {
         rsaBox.add(btnCheckCloudLost);
 
         grid.add(pinBox);
+        grid.add(changePukBox);
         grid.add(pukBox);
         grid.add(rsaBox);
 
-        txtRsaOutput = new JTextArea(6, 40);
+        txtRsaOutput = new JTextArea(4, 40);
         txtRsaOutput.setEditable(false);
         txtRsaOutput.setLineWrap(true);
         txtRsaOutput.setFont(new Font("Consolas", Font.PLAIN, 12));
         JScrollPane rsaScroll = new JScrollPane(txtRsaOutput);
+        rsaScroll.setPreferredSize(new Dimension(0, 110));
         rsaScroll.setBorder(new TitledBorder("Kết quả kiểm tra bảo mật / RSA Public Key"));
 
-        root.add(grid, BorderLayout.NORTH);
-        root.add(rsaScroll, BorderLayout.CENTER);
+        root.add(grid, BorderLayout.CENTER);
+        root.add(rsaScroll, BorderLayout.SOUTH);
         return root;
     }
 
@@ -784,11 +814,46 @@ public class MainFrame extends JFrame {
     }
 
     private void onChangePin() {
+        String oldPin = new String(txtPinVerify.getPassword());
+        String newPin = new String(txtNewPin.getPassword());
+        String confirmPin = new String(txtConfirmNewPin.getPassword());
+        if (!newPin.equals(confirmPin)) {
+            showError("Mã PIN mới và xác nhận mã PIN không khớp!");
+            return;
+        }
         try {
-            cardService.changePin(new String(txtNewPin.getPassword()));
+            cardService.changePin(oldPin, newPin);
+            txtPinVerify.setText(newPin);
             txtNewPin.setText("");
-            JOptionPane.showMessageDialog(this, "Đổi mã PIN thành công!");
+            txtConfirmNewPin.setText("");
+            updateCardAndPinBadges();
+            refreshCardSummary();
+            JOptionPane.showMessageDialog(this, "Đổi mã PIN thành công!", "Thành công", JOptionPane.INFORMATION_MESSAGE);
         } catch (Exception ex) {
+            updateCardAndPinBadges();
+            refreshCardSummary();
+            showError(ex.getMessage());
+        }
+    }
+
+    private void onChangePuk() {
+        String oldPuk = new String(txtOldPuk.getPassword());
+        String newPuk = new String(txtNewPuk.getPassword());
+        String confirmPuk = new String(txtConfirmNewPuk.getPassword());
+        if (!newPuk.equals(confirmPuk)) {
+            showError("Mã PUK mới và xác nhận mã PUK không khớp!");
+            return;
+        }
+        try {
+            cardService.changePuk(oldPuk, newPuk);
+            txtOldPuk.setText(newPuk);
+            txtPuk.setText(newPuk);
+            txtNewPuk.setText("");
+            txtConfirmNewPuk.setText("");
+            refreshCardSummary();
+            JOptionPane.showMessageDialog(this, "Đổi mã PUK thành công!", "Thành công", JOptionPane.INFORMATION_MESSAGE);
+        } catch (Exception ex) {
+            refreshCardSummary();
             showError(ex.getMessage());
         }
     }
@@ -864,7 +929,7 @@ public class MainFrame extends JFrame {
             lblVisualPoints.setText("Điểm tích lũy: " + s.loyaltyPoints + " điểm");
             lblVisualSpent.setText("Tổng chi tiêu: " + vndFormat.format(s.totalSpent) + " VND");
             lblVisualTier.setText("Hạng: " + s.getTierName());
-            lblVisualTries.setText("Số lần thử PIN còn: " + s.pinTriesRemaining + (s.locked ? " (ĐÃ KHÓA)" : ""));
+            lblVisualTries.setText("Số lần thử PIN: " + s.pinTriesRemaining + " | PUK: " + s.pukTriesRemaining + (s.locked ? " (ĐÃ KHÓA)" : ""));
 
             if (s.locked) {
                 lblPinStatus.setText("THẺ: ĐÃ BỊ KHÓA");
