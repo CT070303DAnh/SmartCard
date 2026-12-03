@@ -76,3 +76,7 @@ desktop.ini
 serviceAccountKey.json
 *.jks
 *.p12
+
+# Virtual SmartCard EEPROM storage
+data/
+*.eeprom

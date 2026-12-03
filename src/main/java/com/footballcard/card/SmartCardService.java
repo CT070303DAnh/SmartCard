@@ -2,14 +2,20 @@ package com.footballcard.card;
 
 import com.footballcard.applet.CardConstants;
 import com.footballcard.applet.FootballMemberApplet;
+import com.licel.jcardsim.base.SimulatorRuntime;
 import com.licel.jcardsim.smartcardio.CardSimulator;
 import com.licel.jcardsim.utils.AIDUtil;
 import javacard.framework.AID;
+import javacard.framework.Applet;
 import javax.smartcardio.CommandAPDU;
 import javax.smartcardio.ResponseAPDU;
+import java.io.IOException;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.security.KeyFactory;
 import java.security.PublicKey;
 import java.security.Signature;
@@ -24,10 +30,21 @@ import java.util.function.Consumer;
  */
 public class SmartCardService {
 
+    /**
+     * Subclass nho cua SimulatorRuntime de truy cap instance Applet cho viec luu/nap EEPROM ao.
+     */
+    private static class PersistentSimulatorRuntime extends SimulatorRuntime {
+        public Applet resolveApplet(AID aid) {
+            return getApplet(aid);
+        }
+    }
+
+    private PersistentSimulatorRuntime simulatorRuntime;
     private CardSimulator simulator;
     private AID appletAID;
     private boolean cardInserted;
     private boolean pinVerifiedSession;
+    private Path storagePath;
     private Consumer<String> apduLogger;
 
     public SmartCardService() {
@@ -35,21 +52,83 @@ public class SmartCardService {
         this.pinVerifiedSession = false;
     }
 
+    public void setStoragePath(Path storagePath) {
+        this.storagePath = storagePath;
+    }
+
+    public Path getStoragePath() {
+        return storagePath;
+    }
+
+    public boolean hasSavedCardOnDisk() {
+        return storagePath != null && Files.isRegularFile(storagePath);
+    }
+
     public void setApduLogger(Consumer<String> logger) {
         this.apduLogger = logger;
     }
 
     /**
-     * Khoi tao the ao jCardSim moi (cai dat va chon FootballMemberApplet).
+     * Khoi tao the ao jCardSim moi hoan toan (cai dat va chon FootballMemberApplet).
+     * Neu co cau hinh storagePath, ghi de file EEPROM moi len o cung.
      */
     public void insertNewSimulatedCard() {
-        simulator = new CardSimulator();
+        simulatorRuntime = new PersistentSimulatorRuntime();
+        simulator = new CardSimulator(simulatorRuntime);
         appletAID = AIDUtil.create(CardConstants.APPLET_AID_BYTES);
         simulator.installApplet(appletAID, FootballMemberApplet.class);
         simulator.selectApplet(appletAID);
         cardInserted = true;
         pinVerifiedSession = false;
-        log("THẺ ẢO ĐÃ ĐƯỢC CÀI ĐẶT & CHỌN APPLET (AID: " + toHex(CardConstants.APPLET_AID_BYTES) + ")");
+        persistEepromIfConfigured();
+        log("THẺ ẢO MỚI ĐÃ ĐƯỢC CÀI ĐẶT & CHỌN APPLET (AID: " + toHex(CardConstants.APPLET_AID_BYTES) + ")");
+    }
+
+    /**
+     * Dua the ao vao dau doc:
+     * - Neu da co the trong RAM (vi du sau khi rut the): dua lai chinh the do vao dau doc,
+     *   giu nguyen EEPROM va reset phien xac thuc PIN.
+     * - Neu chua co trong RAM nhung co file EEPROM da luu tren o cung (khi chay lai chuong trinh):
+     *   tu dong nap lai toan bo du lieu EEPROM tu file (PIN moi, PUK moi, so du, diem, AES, RSA).
+     * - Neu chua co the nao: tao the ao moi (PIN mac dinh 123456).
+     *
+     * @return true neu tao the moi, false neu nap/dua lai the hien co.
+     */
+    public boolean insertOrReinsertCard() {
+        if (simulator != null && appletAID != null) {
+            simulator.reset();
+            simulator.selectApplet(appletAID);
+            cardInserted = true;
+            pinVerifiedSession = false;
+            log("ĐÃ ĐƯA LẠI THẺ ẢO VÀO ĐẦU ĐỌC (GIỮ NGUYÊN DỮ LIỆU & MÃ PIN HIỆN TẠI).");
+            return false;
+        }
+        if (hasSavedCardOnDisk()) {
+            try {
+                byte[] snapshot = Files.readAllBytes(storagePath);
+                simulatorRuntime = new PersistentSimulatorRuntime();
+                simulator = new CardSimulator(simulatorRuntime);
+                appletAID = AIDUtil.create(CardConstants.APPLET_AID_BYTES);
+                simulator.installApplet(appletAID, FootballMemberApplet.class);
+                Applet app = simulatorRuntime.resolveApplet(appletAID);
+                if (app instanceof FootballMemberApplet) {
+                    ((FootballMemberApplet) app).importEepromSnapshot(snapshot);
+                }
+                simulator.selectApplet(appletAID);
+                cardInserted = true;
+                pinVerifiedSession = false;
+                log("ĐÃ NẠP THẺ ẢO TỪ FILE EEPROM: " + storagePath.toAbsolutePath());
+                return false;
+            } catch (Exception ex) {
+                log("[CẢNH BÁO] Không thể đọc file EEPROM đã lưu (" + ex.getMessage() + "), tạo thẻ mới.");
+            }
+        }
+        insertNewSimulatedCard();
+        return true;
+    }
+
+    public boolean hasCreatedCard() {
+        return simulator != null && appletAID != null;
     }
 
     public boolean isCardInserted() {
@@ -61,10 +140,47 @@ public class SmartCardService {
     }
 
     public void ejectCard() {
+        persistEepromIfConfigured();
         cardInserted = false;
         pinVerifiedSession = false;
-        simulator = null;
-        log("ĐÃ RÚT THẺ KHỎI ĐẦU ĐỌC ẢO.");
+        if (simulator != null) {
+            simulator.reset();
+        }
+        log("ĐÃ RÚT THẺ KHỎI ĐẦU ĐỌC ẢO (DỮ LIỆU TRÊN THẺ VẪN ĐƯỢC LƯU GIỮ).");
+    }
+
+    /**
+     * Luu trang thai EEPROM hien tai cua the ao ra o cung (ghi atomic qua file tam).
+     */
+    public void persistEepromIfConfigured() {
+        if (storagePath == null || simulatorRuntime == null || appletAID == null) {
+            return;
+        }
+        try {
+            Applet app = simulatorRuntime.resolveApplet(appletAID);
+            if (!(app instanceof FootballMemberApplet)) {
+                return;
+            }
+            byte[] snapshot = ((FootballMemberApplet) app).exportEepromSnapshot();
+            Path parent = storagePath.toAbsolutePath().getParent();
+            if (parent != null) {
+                Files.createDirectories(parent);
+            }
+            Path tmp = storagePath.resolveSibling(storagePath.getFileName().toString() + ".tmp");
+            Files.write(tmp, snapshot);
+            Files.move(tmp, storagePath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException ex) {
+            // Fallback neu he thong file khong ho tro ATOMIC_MOVE
+            try {
+                Applet app = simulatorRuntime.resolveApplet(appletAID);
+                if (app instanceof FootballMemberApplet) {
+                    byte[] snapshot = ((FootballMemberApplet) app).exportEepromSnapshot();
+                    Files.write(storagePath, snapshot);
+                }
+            } catch (Exception ignored) {
+                log("[CẢNH BÁO] Không thể lưu EEPROM thẻ ra ổ cứng: " + ex.getMessage());
+            }
+        }
     }
 
     // =========================================================================
@@ -368,7 +484,23 @@ public class SmartCardService {
         log(">> CMD : " + toHex(cmd.getBytes()));
         ResponseAPDU resp = simulator.transmitCommand(cmd);
         log("<< RESP: " + toHex(resp.getBytes()) + " [SW=" + hexSW(resp.getSW()) + "]");
+        if (isMutatingInstruction(ins)) {
+            persistEepromIfConfigured();
+        }
         return resp;
+    }
+
+    private static boolean isMutatingInstruction(byte ins) {
+        return ins == CardConstants.INS_VERIFY_PIN
+                || ins == CardConstants.INS_CHANGE_PIN
+                || ins == CardConstants.INS_UNBLOCK_PIN
+                || ins == CardConstants.INS_LOCK_CARD
+                || ins == CardConstants.INS_CHANGE_PUK
+                || ins == CardConstants.INS_SET_CARD_ID
+                || ins == CardConstants.INS_SET_PERSONAL_INFO
+                || ins == CardConstants.INS_TOP_UP
+                || ins == CardConstants.INS_PAY
+                || ins == CardConstants.INS_REDEEM_REWARD;
     }
 
     private void checkSW(ResponseAPDU resp, String errorPrefix) throws CardException {

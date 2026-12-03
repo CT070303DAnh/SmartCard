@@ -39,6 +39,10 @@ public class FootballMemberApplet extends Applet {
 
     private final OwnerPIN pin;
     private final OwnerPIN puk;
+    private final byte[] pinValue;
+    private byte pinLen;
+    private final byte[] pukValue;
+    private byte pukLen;
     private boolean cardLocked;
 
     // Card ID cong khai (de POS tra cuu booking & trang thai the tren Firebase)
@@ -72,10 +76,16 @@ public class FootballMemberApplet extends Applet {
     private FootballMemberApplet() {
         // 1. Khoi tao PIN & PUK
         pin = new OwnerPIN(CardConstants.PIN_TRY_LIMIT, CardConstants.PIN_MAX_SIZE);
-        pin.update(CardConstants.DEFAULT_PIN, (short) 0, (byte) CardConstants.DEFAULT_PIN.length);
+        pinValue = new byte[CardConstants.PIN_MAX_SIZE];
+        pinLen = (byte) CardConstants.DEFAULT_PIN.length;
+        Util.arrayCopyNonAtomic(CardConstants.DEFAULT_PIN, (short) 0, pinValue, (short) 0, pinLen);
+        pin.update(pinValue, (short) 0, pinLen);
 
         puk = new OwnerPIN(CardConstants.PUK_TRY_LIMIT, CardConstants.PUK_MAX_SIZE);
-        puk.update(CardConstants.DEFAULT_PUK, (short) 0, (byte) CardConstants.DEFAULT_PUK.length);
+        pukValue = new byte[CardConstants.PUK_MAX_SIZE];
+        pukLen = (byte) CardConstants.DEFAULT_PUK.length;
+        Util.arrayCopyNonAtomic(CardConstants.DEFAULT_PUK, (short) 0, pukValue, (short) 0, pukLen);
+        puk.update(pukValue, (short) 0, pukLen);
 
         cardLocked = false;
 
@@ -243,6 +253,9 @@ public class FootballMemberApplet extends Applet {
             ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
         }
         pin.update(buf, ISO7816.OFFSET_CDATA, (byte) len);
+        Util.arrayFillNonAtomic(pinValue, (short) 0, CardConstants.PIN_MAX_SIZE, (byte) 0);
+        Util.arrayCopyNonAtomic(buf, ISO7816.OFFSET_CDATA, pinValue, (short) 0, len);
+        pinLen = (byte) len;
         pin.resetAndUnblock();
     }
 
@@ -275,6 +288,9 @@ public class FootballMemberApplet extends Applet {
             ISOException.throwIt(ISO7816.SW_WRONG_DATA);
         }
         pin.update(buf, offset, newPinLen);
+        Util.arrayFillNonAtomic(pinValue, (short) 0, CardConstants.PIN_MAX_SIZE, (byte) 0);
+        Util.arrayCopyNonAtomic(buf, offset, pinValue, (short) 0, newPinLen);
+        pinLen = newPinLen;
         pin.resetAndUnblock();
         cardLocked = false;
     }
@@ -308,6 +324,9 @@ public class FootballMemberApplet extends Applet {
             ISOException.throwIt(ISO7816.SW_WRONG_DATA);
         }
         puk.update(buf, offset, newPukLen);
+        Util.arrayFillNonAtomic(pukValue, (short) 0, CardConstants.PUK_MAX_SIZE, (byte) 0);
+        Util.arrayCopyNonAtomic(buf, offset, pukValue, (short) 0, newPukLen);
+        pukLen = newPukLen;
         puk.resetAndUnblock();
     }
 
@@ -569,6 +588,234 @@ public class FootballMemberApplet extends Applet {
         rsaSignature.init(rsaPrivateKey, Signature.MODE_SIGN);
         short sigLen = rsaSignature.sign(challenge, (short) 0, len, buf, (short) 0);
         apdu.setOutgoingAndSend((short) 0, sigLen);
+    }
+
+    // =========================================================================
+    // 5. SNAPSHOT / RESTORE EEPROM AO (CHI DUNG CHO JCARDSIM LUU RA FILE)
+    // =========================================================================
+
+    private static final byte SNAPSHOT_MAGIC_0 = (byte) 'F';
+    private static final byte SNAPSHOT_MAGIC_1 = (byte) 'B';
+    private static final byte SNAPSHOT_MAGIC_2 = (byte) 'C';
+    private static final byte SNAPSHOT_MAGIC_3 = (byte) '1';
+
+    /**
+     * Xuat toan bo trang thai EEPROM cua the ao (PIN, PUK, cardId, AES key/IV/ciphertext,
+     * so du, diem, tong chi tieu, lich su 5 giao dich, cap khoa RSA-1024) ra mang byte.
+     * Ham nay khong the goi qua APDU, chi dung boi tang luu tru jCardSim.
+     */
+    public byte[] exportEepromSnapshot() {
+        byte[] aesRaw = new byte[AES_BLOCK_SIZE];
+        aesKey.getKey(aesRaw, (short) 0);
+
+        byte[] rsaMod = new byte[128];
+        short rsaModLen = rsaPublicKey.getModulus(rsaMod, (short) 0);
+        byte[] rsaPubExp = new byte[16];
+        short rsaPubExpLen = rsaPublicKey.getExponent(rsaPubExp, (short) 0);
+        byte[] rsaPrivExp = new byte[128];
+        short rsaPrivExpLen = rsaPrivateKey.getExponent(rsaPrivExp, (short) 0);
+
+        short totalLen = (short) (
+                4                           // magic
+                + 1 + pinLen + 1            // pinLen + pinValue + pinTries
+                + 1 + pukLen + 1            // pukLen + pukValue + pukTries
+                + 1                         // cardLocked
+                + 2 + cardIdLen             // cardIdLen + cardId
+                + AES_BLOCK_SIZE            // aesRaw
+                + AES_BLOCK_SIZE            // aesIv
+                + 2 + 2 + encryptedInfoLen  // plainInfoLen + encryptedInfoLen + encryptedPersonalInfo
+                + 4 + 4 + 4                 // balance + loyaltyPoints + totalSpent
+                + 1 + 1 + txHistoryBuffer.length
+                + 2 + rsaModLen
+                + 2 + rsaPubExpLen
+                + 2 + rsaPrivExpLen
+        );
+
+        byte[] out = new byte[totalLen];
+        short pos = 0;
+
+        out[pos++] = SNAPSHOT_MAGIC_0;
+        out[pos++] = SNAPSHOT_MAGIC_1;
+        out[pos++] = SNAPSHOT_MAGIC_2;
+        out[pos++] = SNAPSHOT_MAGIC_3;
+
+        out[pos++] = pinLen;
+        Util.arrayCopyNonAtomic(pinValue, (short) 0, out, pos, pinLen);
+        pos += pinLen;
+        out[pos++] = pin.getTriesRemaining();
+
+        out[pos++] = pukLen;
+        Util.arrayCopyNonAtomic(pukValue, (short) 0, out, pos, pukLen);
+        pos += pukLen;
+        out[pos++] = puk.getTriesRemaining();
+
+        out[pos++] = (byte) (cardLocked ? 1 : 0);
+
+        Util.setShort(out, pos, cardIdLen);
+        pos += 2;
+        Util.arrayCopyNonAtomic(cardId, (short) 0, out, pos, cardIdLen);
+        pos += cardIdLen;
+
+        Util.arrayCopyNonAtomic(aesRaw, (short) 0, out, pos, AES_BLOCK_SIZE);
+        pos += AES_BLOCK_SIZE;
+        Util.arrayCopyNonAtomic(aesIv, (short) 0, out, pos, AES_BLOCK_SIZE);
+        pos += AES_BLOCK_SIZE;
+
+        Util.setShort(out, pos, plainInfoLen);
+        pos += 2;
+        Util.setShort(out, pos, encryptedInfoLen);
+        pos += 2;
+        Util.arrayCopyNonAtomic(encryptedPersonalInfo, (short) 0, out, pos, encryptedInfoLen);
+        pos += encryptedInfoLen;
+
+        setInt(out, pos, balance);
+        pos += 4;
+        setInt(out, pos, loyaltyPoints);
+        pos += 4;
+        setInt(out, pos, totalSpent);
+        pos += 4;
+
+        out[pos++] = txCount;
+        out[pos++] = txHeadIndex;
+        Util.arrayCopyNonAtomic(txHistoryBuffer, (short) 0, out, pos, (short) txHistoryBuffer.length);
+        pos += (short) txHistoryBuffer.length;
+
+        Util.setShort(out, pos, rsaModLen);
+        pos += 2;
+        Util.arrayCopyNonAtomic(rsaMod, (short) 0, out, pos, rsaModLen);
+        pos += rsaModLen;
+
+        Util.setShort(out, pos, rsaPubExpLen);
+        pos += 2;
+        Util.arrayCopyNonAtomic(rsaPubExp, (short) 0, out, pos, rsaPubExpLen);
+        pos += rsaPubExpLen;
+
+        Util.setShort(out, pos, rsaPrivExpLen);
+        pos += 2;
+        Util.arrayCopyNonAtomic(rsaPrivExp, (short) 0, out, pos, rsaPrivExpLen);
+
+        // Xoa key tam trong RAM
+        Util.arrayFillNonAtomic(aesRaw, (short) 0, AES_BLOCK_SIZE, (byte) 0);
+        Util.arrayFillNonAtomic(rsaPrivExp, (short) 0, (short) rsaPrivExp.length, (byte) 0);
+        return out;
+    }
+
+    /**
+     * Khoi phuc toan bo trang thai EEPROM tu mang byte da luu.
+     * Luon reset phien xac thuc PIN (yeu cau nhap PIN khi su dung).
+     */
+    public void importEepromSnapshot(byte[] data) {
+        if (data == null || data.length < 32
+                || data[0] != SNAPSHOT_MAGIC_0
+                || data[1] != SNAPSHOT_MAGIC_1
+                || data[2] != SNAPSHOT_MAGIC_2
+                || data[3] != SNAPSHOT_MAGIC_3) {
+            ISOException.throwIt(ISO7816.SW_DATA_INVALID);
+        }
+
+        short pos = 4;
+
+        // 1. PIN
+        byte savedPinLen = data[pos++];
+        if (savedPinLen < 4 || savedPinLen > CardConstants.PIN_MAX_SIZE) {
+            ISOException.throwIt(ISO7816.SW_DATA_INVALID);
+        }
+        Util.arrayFillNonAtomic(pinValue, (short) 0, CardConstants.PIN_MAX_SIZE, (byte) 0);
+        Util.arrayCopyNonAtomic(data, pos, pinValue, (short) 0, savedPinLen);
+        pinLen = savedPinLen;
+        pos += savedPinLen;
+        byte savedPinTries = data[pos++];
+
+        pin.update(pinValue, (short) 0, pinLen);
+        pin.resetAndUnblock();
+        byte[] wrongPin = new byte[CardConstants.PIN_MAX_SIZE];
+        wrongPin[0] = (byte) (pinValue[0] ^ 0xFF);
+        while (pin.getTriesRemaining() > savedPinTries && pin.getTriesRemaining() > 0) {
+            pin.check(wrongPin, (short) 0, pinLen);
+        }
+        pin.reset();
+
+        // 2. PUK
+        byte savedPukLen = data[pos++];
+        if (savedPukLen < 4 || savedPukLen > CardConstants.PUK_MAX_SIZE) {
+            ISOException.throwIt(ISO7816.SW_DATA_INVALID);
+        }
+        Util.arrayFillNonAtomic(pukValue, (short) 0, CardConstants.PUK_MAX_SIZE, (byte) 0);
+        Util.arrayCopyNonAtomic(data, pos, pukValue, (short) 0, savedPukLen);
+        pukLen = savedPukLen;
+        pos += savedPukLen;
+        byte savedPukTries = data[pos++];
+
+        puk.update(pukValue, (short) 0, pukLen);
+        puk.resetAndUnblock();
+        byte[] wrongPuk = new byte[CardConstants.PUK_MAX_SIZE];
+        wrongPuk[0] = (byte) (pukValue[0] ^ 0xFF);
+        while (puk.getTriesRemaining() > savedPukTries && puk.getTriesRemaining() > 0) {
+            puk.check(wrongPuk, (short) 0, pukLen);
+        }
+        puk.reset();
+
+        // 3. Trang thai khoa the
+        cardLocked = data[pos++] != 0;
+
+        // 4. Card ID
+        short savedCardIdLen = Util.getShort(data, pos);
+        pos += 2;
+        if (savedCardIdLen < 0 || savedCardIdLen > MAX_CARD_ID_LEN) {
+            ISOException.throwIt(ISO7816.SW_DATA_INVALID);
+        }
+        Util.arrayFillNonAtomic(cardId, (short) 0, MAX_CARD_ID_LEN, (byte) 0);
+        Util.arrayCopyNonAtomic(data, pos, cardId, (short) 0, savedCardIdLen);
+        cardIdLen = savedCardIdLen;
+        pos += savedCardIdLen;
+
+        // 5. AES Key, IV & Thong tin ca nhan da ma hoa
+        aesKey.setKey(data, pos);
+        pos += AES_BLOCK_SIZE;
+        Util.arrayCopyNonAtomic(data, pos, aesIv, (short) 0, AES_BLOCK_SIZE);
+        pos += AES_BLOCK_SIZE;
+
+        plainInfoLen = Util.getShort(data, pos);
+        pos += 2;
+        short savedEncLen = Util.getShort(data, pos);
+        pos += 2;
+        if (savedEncLen < 0 || savedEncLen > MAX_INFO_CIPHER_LEN) {
+            ISOException.throwIt(ISO7816.SW_DATA_INVALID);
+        }
+        Util.arrayFillNonAtomic(encryptedPersonalInfo, (short) 0, MAX_INFO_CIPHER_LEN, (byte) 0);
+        Util.arrayCopyNonAtomic(data, pos, encryptedPersonalInfo, (short) 0, savedEncLen);
+        encryptedInfoLen = savedEncLen;
+        pos += savedEncLen;
+
+        // 6. Tai chinh & Tich diem
+        balance = getInt(data, pos);
+        pos += 4;
+        loyaltyPoints = getInt(data, pos);
+        pos += 4;
+        totalSpent = getInt(data, pos);
+        pos += 4;
+
+        // 7. Lich su giao dich
+        txCount = data[pos++];
+        txHeadIndex = data[pos++];
+        Util.arrayCopyNonAtomic(data, pos, txHistoryBuffer, (short) 0, (short) txHistoryBuffer.length);
+        pos += (short) txHistoryBuffer.length;
+
+        // 8. Cap khoa RSA-1024
+        short rsaModLen = Util.getShort(data, pos);
+        pos += 2;
+        rsaPublicKey.setModulus(data, pos, rsaModLen);
+        rsaPrivateKey.setModulus(data, pos, rsaModLen);
+        pos += rsaModLen;
+
+        short rsaPubExpLen = Util.getShort(data, pos);
+        pos += 2;
+        rsaPublicKey.setExponent(data, pos, rsaPubExpLen);
+        pos += rsaPubExpLen;
+
+        short rsaPrivExpLen = Util.getShort(data, pos);
+        pos += 2;
+        rsaPrivateKey.setExponent(data, pos, rsaPrivExpLen);
     }
 
     // =========================================================================

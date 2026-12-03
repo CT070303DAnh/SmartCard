@@ -10,6 +10,7 @@ import javax.swing.border.EmptyBorder;
 import javax.swing.border.TitledBorder;
 import javax.swing.table.DefaultTableModel;
 import java.awt.*;
+import java.nio.file.Paths;
 import java.text.NumberFormat;
 import java.util.ArrayList;
 import java.util.List;
@@ -87,6 +88,7 @@ public class MainFrame extends JFrame {
         setSize(1200, 780);
         setLocationRelativeTo(null);
 
+        cardService.setStoragePath(Paths.get("data", "virtual_card.eeprom"));
         cardService.setApduLogger(this::appendApduLog);
         initUI();
         initServices();
@@ -555,17 +557,71 @@ public class MainFrame extends JFrame {
     // =========================================================================
 
     private void onInsertCard() {
-        cardService.insertNewSimulatedCard();
+        if (cardService.isCardInserted()) {
+            int choice = JOptionPane.showOptionDialog(
+                    this,
+                    "Thẻ ảo hiện đang nằm trong đầu đọc.\nBạn muốn quẹt lại thẻ hiện tại (giữ nguyên mã PIN & dữ liệu) hay tạo thẻ mới hoàn toàn (reset về PIN mặc định 123456)?",
+                    "Quẹt thẻ ảo",
+                    JOptionPane.YES_NO_CANCEL_OPTION,
+                    JOptionPane.QUESTION_MESSAGE,
+                    null,
+                    new String[]{"Quẹt lại thẻ hiện tại", "Tạo thẻ mới (Reset)", "Hủy"},
+                    "Quẹt lại thẻ hiện tại"
+            );
+            if (choice == 0) {
+                cardService.insertOrReinsertCard();
+                txtPinVerify.setText("");
+                updateCardAndPinBadges();
+                refreshCardSummary();
+                JOptionPane.showMessageDialog(this,
+                        "Đã quẹt lại thẻ hiện tại (giữ nguyên mã PIN & dữ liệu).\nVui lòng nhập mã PIN để xác thực phiên mới.",
+                        "Quẹt lại thẻ thành công", JOptionPane.INFORMATION_MESSAGE);
+            } else if (choice == 1) {
+                cardService.insertNewSimulatedCard();
+                currentMember = new CardModels.MemberInfo();
+                txtPinVerify.setText("123456");
+                txtOldPuk.setText("88888888");
+                txtPuk.setText("88888888");
+                updateCardAndPinBadges();
+                refreshCardSummary();
+                JOptionPane.showMessageDialog(this,
+                        "Đã tạo thẻ ảo jCardSim MỚI thành công!\nMã PIN mặc định: 123456\nMã PUK mặc định: 88888888",
+                        "Tạo thẻ mới thành công", JOptionPane.INFORMATION_MESSAGE);
+            }
+            return;
+        }
+
+        boolean isNewCard = cardService.insertOrReinsertCard();
         updateCardAndPinBadges();
         refreshCardSummary();
-        JOptionPane.showMessageDialog(this,
-                "Đã khởi tạo thẻ ảo jCardSim thành công!\nMã PIN mặc định: 123456\nMã PUK mặc định: 88888888",
-                "Quẹt thẻ thành công", JOptionPane.INFORMATION_MESSAGE);
+        refreshPublicCardId();
+        if (isNewCard) {
+            JOptionPane.showMessageDialog(this,
+                    "Đã khởi tạo thẻ ảo jCardSim mới thành công!\nMã PIN mặc định: 123456\nMã PUK mặc định: 88888888\n\nDữ liệu thẻ sẽ tự động được lưu tại: "
+                            + cardService.getStoragePath().toAbsolutePath(),
+                    "Quẹt thẻ thành công", JOptionPane.INFORMATION_MESSAGE);
+        } else {
+            txtPinVerify.setText("");
+            JOptionPane.showMessageDialog(this,
+                    "Đã nạp lại thẻ ảo đã lưu (giữ nguyên mã PIN, PUK, số dư, điểm tích lũy & dữ liệu AES).\nVui lòng nhập mã PIN hiện tại để xác thực.",
+                    "Quẹt lại thẻ thành công", JOptionPane.INFORMATION_MESSAGE);
+        }
+    }
+
+    private void refreshPublicCardId() {
+        try {
+            String cid = cardService.getCardId();
+            if (cid != null && !cid.isEmpty()) {
+                lblVisualCardId.setText("ID: " + cid);
+                txtCardId.setText(cid);
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     private void onEjectCard() {
         cardService.ejectCard();
-        currentMember = new CardModels.MemberInfo();
+        txtPinVerify.setText("");
         updateCardAndPinBadges();
         lblVisualCardId.setText("ID: ---");
         lblVisualHolder.setText("Chủ thẻ: (Chưa đọc)");
@@ -575,8 +631,8 @@ public class MainFrame extends JFrame {
     }
 
     private void onQuickVerifyPin() {
-        JPasswordField pf = new JPasswordField("123456");
-        int ok = JOptionPane.showConfirmDialog(this, pf, "Nhập mã PIN (mặc định: 123456)",
+        JPasswordField pf = new JPasswordField();
+        int ok = JOptionPane.showConfirmDialog(this, pf, "Nhập mã PIN hiện tại của thẻ",
                 JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
         if (ok == JOptionPane.OK_OPTION) {
             doVerifyPin(new String(pf.getPassword()));
@@ -588,11 +644,32 @@ public class MainFrame extends JFrame {
             cardService.verifyPin(pin);
             updateCardAndPinBadges();
             refreshCardSummary();
+            tryLoadPersonalInfoSilently();
             JOptionPane.showMessageDialog(this, "Xác thực mã PIN thành công!", "Thành công", JOptionPane.INFORMATION_MESSAGE);
         } catch (SmartCardService.CardException ex) {
             updateCardAndPinBadges();
             refreshCardSummary();
             showError(ex.getMessage());
+        }
+    }
+
+    private void tryLoadPersonalInfoSilently() {
+        try {
+            CardModels.MemberInfo info = cardService.readPersonalInfo();
+            if (info != null && ((info.cardId != null && !info.cardId.isEmpty())
+                    || (info.fullName != null && !info.fullName.isEmpty()))) {
+                currentMember = info;
+                txtCardId.setText(info.cardId);
+                txtFirebaseUid.setText(info.firebaseUid);
+                txtFullName.setText(info.fullName);
+                txtPhone.setText(info.phoneNumber);
+                txtDob.setText(info.dateOfBirth);
+                txtTeamName.setText(info.teamName);
+                lblVisualCardId.setText("ID: " + info.cardId);
+                lblVisualHolder.setText("Chủ thẻ: " + info.fullName);
+                txtEncryptedDump.setText(cardService.readEncryptedPersonalInfoHex());
+            }
+        } catch (Exception ignored) {
         }
     }
 
@@ -861,6 +938,7 @@ public class MainFrame extends JFrame {
     private void onUnblockWithPuk() {
         try {
             cardService.unblockPinWithPuk(new String(txtPuk.getPassword()), new String(txtResetPin.getPassword()));
+            txtPinVerify.setText("");
             updateCardAndPinBadges();
             refreshCardSummary();
             syncCardStateToFirebase(false);

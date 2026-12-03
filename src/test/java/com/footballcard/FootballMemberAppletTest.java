@@ -6,6 +6,8 @@ import com.footballcard.card.SmartCardService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -55,6 +57,15 @@ public class FootballMemberAppletTest {
         assertEquals(CardConstants.PIN_TRY_LIMIT, card.getSummary().pinTriesRemaining);
 
         // PIN cu khong con hieu luc, PIN moi hoat dong
+        assertThrows(SmartCardService.CardException.class, () -> card.verifyPin("123456"));
+        card.verifyPin("654321");
+        assertTrue(card.isPinVerifiedSession());
+
+        // Rut the va dua lai vao dau doc -> phai giu nguyen PIN moi va yeu cau nhap lai PIN
+        card.ejectCard();
+        assertFalse(card.isCardInserted());
+        assertFalse(card.insertOrReinsertCard()); // false = dua lai the cu
+        assertFalse(card.isPinVerifiedSession());
         assertThrows(SmartCardService.CardException.class, () -> card.verifyPin("123456"));
         card.verifyPin("654321");
         assertTrue(card.isPinVerifiedSession());
@@ -134,5 +145,62 @@ public class FootballMemberAppletTest {
     @Test
     void testRsaCardAuthenticity() throws Exception {
         assertTrue(card.verifyCardAuthenticity());
+    }
+
+    @Test
+    void testEepromPersistenceAcrossAppRestarts() throws Exception {
+        Path tempFile = Files.createTempFile("footballcard-test-", ".eeprom");
+        Files.deleteIfExists(tempFile);
+        try {
+            // Phien 1: Tao the, doi PIN & PUK, luu thong tin AES, nap tien, thanh toan
+            SmartCardService session1 = new SmartCardService();
+            session1.setStoragePath(tempFile);
+            assertTrue(session1.insertOrReinsertCard()); // tao the moi
+
+            session1.changePin("123456", "654321");
+            session1.changePuk("88888888", "99998888");
+            session1.savePersonalInfo(new CardModels.MemberInfo(
+                    "FC-2026-9999", "uid_persist", "Tran Van B", "0988777666", "01/01/2000", "FC Ha Noi"
+            ));
+            session1.topUp(1_000_000);
+            CardModels.PayResult payRes = session1.pay(300_000, CardConstants.TX_PAY_BOOKING, "BK-PERSIST");
+            String pubKeyBefore = session1.getCardRsaPublicKeyBase64();
+            session1.ejectCard();
+
+            // Phien 2: Mo phong tat han chuong trinh va khoi dong lai voi SmartCardService moi
+            SmartCardService session2 = new SmartCardService();
+            session2.setStoragePath(tempFile);
+            assertFalse(session2.insertOrReinsertCard()); // nap lai tu file EEPROM, khong tao moi
+            assertFalse(session2.isPinVerifiedSession());
+
+            // PIN mac dinh cu phai bi tu choi, PIN moi phai hoat dong
+            assertThrows(SmartCardService.CardException.class, () -> session2.verifyPin("123456"));
+            session2.verifyPin("654321");
+            assertTrue(session2.isPinVerifiedSession());
+
+            // Kiem tra toan bo du lieu EEPROM: so du, diem, tong chi tieu, lich su, AES, RSA, PUK
+            CardModels.CardSummary summary = session2.getSummary();
+            assertEquals(700_000, summary.balance);
+            assertEquals(payRes.earnedPoints, summary.loyaltyPoints);
+            assertEquals(300_000, summary.totalSpent);
+            assertEquals(2, session2.getOnCardTxHistory().size());
+
+            CardModels.MemberInfo loadedInfo = session2.readPersonalInfo();
+            assertEquals("FC-2026-9999", loadedInfo.cardId);
+            assertEquals("Tran Van B", loadedInfo.fullName);
+            assertEquals("FC Ha Noi", loadedInfo.teamName);
+
+            assertEquals(pubKeyBefore, session2.getCardRsaPublicKeyBase64());
+            assertTrue(session2.verifyCardAuthenticity());
+
+            // PUK moi van hoat dong sau khi khoi dong lai
+            session2.lockCardEmergency();
+            assertThrows(SmartCardService.CardException.class, () -> session2.unblockPinWithPuk("88888888", "112233"));
+            session2.unblockPinWithPuk("99998888", "112233");
+            session2.verifyPin("112233");
+            assertTrue(session2.isPinVerifiedSession());
+        } finally {
+            Files.deleteIfExists(tempFile);
+        }
     }
 }
