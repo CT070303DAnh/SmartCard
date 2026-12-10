@@ -284,4 +284,62 @@ public class FootballMemberAppletTest {
             Files.deleteIfExists(tempDir);
         }
     }
+
+    @Test
+    void testReplaceLostCardPreservesBalancePointsTierAndLocksOld() throws Exception {
+        Path tempDir = Files.createTempDirectory("footballcard-replace-test-");
+        try {
+            // 1. Tao the cu va phat sinh giao dich (nap 3.000.000, chi 2.200.000 -> so du 800.000, hang Bac)
+            Path oldPath = SmartCardService.getCardFilePath(tempDir, "FC-2026-0010");
+            SmartCardService oldCard = new SmartCardService();
+            oldCard.setStoragePath(oldPath);
+            oldCard.insertNewSimulatedCard();
+            oldCard.verifyPin("123456");
+            oldCard.savePersonalInfo(new CardModels.MemberInfo(
+                    "FC-2026-0010", "uid_lost", "Le Van C", "0912345678", "10/10/1999", "FC Lost"));
+            oldCard.topUp(3_000_000);
+            oldCard.pay(2_200_000, CardConstants.TX_PAY_BOOKING, "BK-OLD");
+            CardModels.CardSummary oldBefore = oldCard.getSummary();
+            String oldPubKey = oldCard.getCardRsaPublicKeyBase64();
+            assertEquals(800_000, oldBefore.balance);
+            assertEquals(CardConstants.TIER_SILVER, oldBefore.tierCode);
+            oldCard.ejectCard();
+
+            // 2. Admin cap lai the moi thay the the mat (chuyen so du, diem, tong chi tieu & khoa the cu)
+            Path newPath = SmartCardService.getCardFilePath(tempDir, "FC-2026-0011");
+            CardModels.MemberInfo newInfo = new CardModels.MemberInfo(
+                    "FC-2026-0011", "uid_lost", "Le Van C", "0912345678", "10/10/1999", "FC Lost");
+            SmartCardService.IssuedCardResult replaced = SmartCardService.replaceLostCardForUser(
+                    oldPath, newInfo, "654321", 0, 0, 0, newPath);
+
+            // The cu phai bi khoa vinh vien
+            assertTrue(SmartCardService.readSummaryFromDisk(oldPath).locked);
+
+            // The moi co khoa RSA moi nhung giu nguyen so du, diem, tong chi tieu va hang Bac
+            assertNotEquals(oldPubKey, replaced.rsaPublicKeyBase64);
+            assertEquals(800_000, replaced.summary.balance);
+            assertEquals(oldBefore.loyaltyPoints, replaced.summary.loyaltyPoints);
+            assertEquals(2_200_000, replaced.summary.totalSpent);
+            assertEquals(CardConstants.TIER_SILVER, replaced.summary.tierCode);
+            assertFalse(replaced.summary.locked);
+
+            // Mo the moi bang PIN moi 654321 va kiem tra thong tin AES
+            SmartCardService verifyNew = new SmartCardService();
+            verifyNew.switchCardFile(newPath);
+            verifyNew.verifyPin("654321");
+            assertEquals("FC-2026-0011", verifyNew.readPersonalInfo().cardId);
+            assertEquals("Le Van C", verifyNew.readPersonalInfo().fullName);
+
+            // Kiem tra migrateStoragePath
+            Path migrated = SmartCardService.getCardFilePath(tempDir, "FC-2026-0012");
+            verifyNew.migrateStoragePath(migrated, true);
+            assertTrue(Files.isRegularFile(migrated));
+            assertFalse(Files.isRegularFile(newPath));
+        } finally {
+            try (var s = Files.list(tempDir)) {
+                for (Path p : s.toList()) Files.deleteIfExists(p);
+            }
+            Files.deleteIfExists(tempDir);
+        }
+    }
 }

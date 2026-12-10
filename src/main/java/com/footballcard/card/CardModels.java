@@ -182,6 +182,7 @@ public final class CardModels {
         public String cardStatus; // "unissued", "active", "locked", "lost"
         public int balance;
         public int loyaltyPoints;
+        public int totalSpent;
         public String memberTier;
         public boolean hasLocalEeprom;
 

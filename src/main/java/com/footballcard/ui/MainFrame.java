@@ -8,11 +8,16 @@ import net.miginfocom.swing.MigLayout;
 
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
+import javax.swing.event.AncestorEvent;
+import javax.swing.event.AncestorListener;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.DefaultTableModel;
 import java.awt.*;
+import java.io.BufferedWriter;
+import java.io.File;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -31,6 +36,15 @@ public class MainFrame extends JFrame {
     private final SmartCardService cardService = new SmartCardService();
     private final FirebaseSyncService firebaseService = new FirebaseSyncService();
     private final NumberFormat vndFormat = NumberFormat.getNumberInstance(new Locale("vi", "VN"));
+
+    // Phân quyền chế độ Nhân viên POS vs. Quản trị Admin
+    private static final String ADMIN_PASSCODE = "admin123";
+    private boolean isAdminMode = false;
+    private JTabbedPane mainTabs;
+    private JPanel adminTabPanel;
+    private UiTheme.RoundedPanel changePukCard;
+    private JButton btnAdminAuth;
+    private JButton btnAdminReplaceCard;
 
     // Thanh trạng thái trên cùng
     private UiTheme.StatusPill lblCardStatus;
@@ -134,29 +148,28 @@ public class MainFrame extends JFrame {
         add(buildTopBar(), "span 2, growx, wrap");
         add(buildLeftCardPanel(), "growy, h 0::");
 
-        JTabbedPane tabs = new JTabbedPane();
-        tabs.setTabLayoutPolicy(JTabbedPane.SCROLL_TAB_LAYOUT);
-        tabs.setFont(UiTheme.uiFont(Font.BOLD, 12));
-        tabs.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-        tabs.addTab("Chủ thẻ",
+        mainTabs = new JTabbedPane();
+        mainTabs.setTabLayoutPolicy(JTabbedPane.SCROLL_TAB_LAYOUT);
+        mainTabs.setFont(UiTheme.uiFont(Font.BOLD, 12));
+        mainTabs.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        mainTabs.addTab("Chủ thẻ",
                 new UiTheme.VectorIcon(UiTheme.IconType.USER, 14, UiTheme.BRAND_NAVY),
                 buildTabPersonalInfo());
-        tabs.addTab("Nạp & Dịch vụ",
+        mainTabs.addTab("Nạp & Dịch vụ",
                 new UiTheme.VectorIcon(UiTheme.IconType.WALLET, 14, UiTheme.BRAND_NAVY),
                 buildTabFinance());
-        tabs.addTab("Đặt sân",
+        mainTabs.addTab("Đặt sân",
                 new UiTheme.VectorIcon(UiTheme.IconType.CALENDAR, 14, UiTheme.BRAND_NAVY),
                 buildTabBookings());
-        tabs.addTab("Đổi quà",
+        mainTabs.addTab("Đổi quà",
                 new UiTheme.VectorIcon(UiTheme.IconType.GIFT, 14, UiTheme.BRAND_NAVY),
                 buildTabRewards());
-        tabs.addTab("Bảo mật",
+        mainTabs.addTab("Bảo mật",
                 new UiTheme.VectorIcon(UiTheme.IconType.SHIELD, 14, UiTheme.BRAND_NAVY),
                 buildTabSecurity());
-        tabs.addTab("Quản trị",
-                new UiTheme.VectorIcon(UiTheme.IconType.USERS, 14, UiTheme.BRAND_NAVY),
-                buildTabAdmin());
-        add(tabs, "grow, h 0::");
+        adminTabPanel = buildTabAdmin();
+        // Mặc định chạy ở Chế độ Quầy POS (ẩn Tab Quản trị & Đổi PUK cho tới khi đăng nhập Admin)
+        add(mainTabs, "grow, h 0::");
     }
 
     // =========================================================================
@@ -177,7 +190,7 @@ public class MainFrame extends JFrame {
         JButton btnEject = UiTheme.secondaryButton("Rút thẻ", UiTheme.IconType.EJECT);
         btnEject.addActionListener(e -> onEjectCard());
 
-        JButton btnReconnectFb = UiTheme.secondaryButton("Đồng bộ máy chủ", UiTheme.IconType.CLOUD);
+        JButton btnReconnectFb = UiTheme.secondaryButton("Đồng bộ", UiTheme.IconType.CLOUD);
         btnReconnectFb.addActionListener(e -> {
             firebaseService.tryConnect();
             updateFirebaseBadge();
@@ -186,6 +199,9 @@ public class MainFrame extends JFrame {
             JOptionPane.showMessageDialog(this, firebaseService.getStatusMessage());
         });
 
+        btnAdminAuth = UiTheme.secondaryButton("Đăng nhập Admin", UiTheme.IconType.SHIELD);
+        btnAdminAuth.addActionListener(e -> onToggleAdminMode());
+
         lblCardStatus = new UiTheme.StatusPill(
                 "Chưa cắm thẻ", UiTheme.SLATE_BADGE_BG, UiTheme.SLATE_BADGE_DOT, UiTheme.TEXT_SECONDARY);
         lblPinStatus = new UiTheme.StatusPill(
@@ -193,10 +209,11 @@ public class MainFrame extends JFrame {
         lblFirebaseStatus = new UiTheme.StatusPill(
                 "Ngoại tuyến", UiTheme.AMBER_BG, UiTheme.AMBER, UiTheme.AMBER_TEXT);
 
-        panel.add(btnInsert, "split 4, gapright 8, h 34!");
+        panel.add(btnInsert, "split 5, gapright 8, h 34!");
         panel.add(btnQuickVerify, "gapright 8, h 34!");
         panel.add(btnEject, "gapright 8, h 34!");
-        panel.add(btnReconnectFb, "h 34!");
+        panel.add(btnReconnectFb, "gapright 8, h 34!");
+        panel.add(btnAdminAuth, "h 34!");
 
         panel.add(lblCardStatus, "split 3, gapright 8");
         panel.add(lblPinStatus, "gapright 8");
@@ -345,6 +362,9 @@ public class MainFrame extends JFrame {
         formBody.setOpaque(false);
         txtCardId = UiTheme.textField("", "VD: FC-2026-0001");
         txtFirebaseUid = UiTheme.textField("", "Tự điền khi liên kết tài khoản");
+        txtFirebaseUid.setEditable(false);
+        txtFirebaseUid.setBackground(UiTheme.BG_SUBTLE);
+        txtFirebaseUid.setToolTipText("Mã tài khoản đồng bộ từ ứng dụng đặt sân (chỉ đọc)");
         txtFullName = UiTheme.textField("", "Nhập họ và tên chủ thẻ");
         txtPhone = UiTheme.textField("", "10 chữ số (03/05/07/08/09...)");
         txtDob = UiTheme.textField("", "dd/MM/yyyy");
@@ -564,8 +584,8 @@ public class MainFrame extends JFrame {
 
     private JPanel buildTabSecurity() {
         JPanel root = new JPanel(new MigLayout(
-                "fill, insets 14, gap 14",
-                "[grow, fill, sg sec][grow, fill, sg sec]",
+                "fill, insets 14, gap 14, hidemode 3",
+                "[grow, fill][grow, fill]",
                 "[][grow, fill]"));
         root.setBackground(UiTheme.BG_CANVAS);
 
@@ -611,10 +631,11 @@ public class MainFrame extends JFrame {
         changePukBody.add(txtConfirmNewPuk, "h 34!");
         changePukBody.add(btnChangePuk, "span 2, growx, h 36!, gaptop 6");
 
-        UiTheme.RoundedPanel changePukCard = UiTheme.createSectionCard(
+        changePukCard = UiTheme.createSectionCard(
                 "Đổi mã PUK quản trị",
-                "Dùng để thay đổi mã mở khóa dự phòng cho thẻ",
+                "Chỉ hiển thị ở Chế độ Quản trị Admin",
                 UiTheme.IconType.SHIELD, changePukBody);
+        changePukCard.setVisible(false);
 
         // Card 3: Mở khóa thẻ & Khóa khẩn cấp (nằm ngang rộng thoáng bên dưới)
         JPanel pukBody = new JPanel(new MigLayout("fillx, insets 4 0 0 0, gap 12 12",
@@ -639,9 +660,9 @@ public class MainFrame extends JFrame {
                 "Mở khóa khi nhập sai PIN quá 3 lần hoặc khóa ngay lập tức khi khách báo mất thẻ",
                 UiTheme.IconType.LOCK, pukBody);
 
-        root.add(pinCard);
-        root.add(changePukCard, "wrap");
-        root.add(pukCard, "span 2, growx, aligny top");
+        root.add(pinCard, "growx");
+        root.add(changePukCard, "growx, wrap");
+        root.add(pukCard, "newline, span 2, growx, aligny top");
         return root;
     }
 
@@ -784,14 +805,20 @@ public class MainFrame extends JFrame {
         btnBatchIssue = UiTheme.primaryButton("Cấp thẻ hàng loạt", UiTheme.IconType.CARD);
         btnBatchIssue.addActionListener(e -> onAdminBatchIssueCards());
 
-        btnAdminUnlockSelected = UiTheme.infoButton("Mở khóa thẻ đã chọn", UiTheme.IconType.UNLOCK);
+        btnAdminUnlockSelected = UiTheme.infoButton("Mở khóa thẻ", UiTheme.IconType.UNLOCK);
         btnAdminUnlockSelected.addActionListener(e -> onAdminSetCardsLocked(false));
 
-        btnAdminLockSelected = UiTheme.dangerButton("Khóa thẻ đã chọn", UiTheme.IconType.LOCK);
+        btnAdminLockSelected = UiTheme.dangerButton("Khóa thẻ", UiTheme.IconType.LOCK);
         btnAdminLockSelected.addActionListener(e -> onAdminSetCardsLocked(true));
 
-        JButton btnLoadToPos = UiTheme.secondaryButton("Đưa thẻ chọn vào đầu đọc POS", UiTheme.IconType.CARD);
+        btnAdminReplaceCard = UiTheme.warningButton("Cấp lại thẻ (giữ số dư)", UiTheme.IconType.REFRESH);
+        btnAdminReplaceCard.addActionListener(e -> onAdminReplaceLostCard());
+
+        JButton btnLoadToPos = UiTheme.secondaryButton("Đưa vào POS", UiTheme.IconType.CARD);
         btnLoadToPos.addActionListener(e -> onAdminLoadSelectedCardToPos());
+
+        JButton btnExportCsv = UiTheme.secondaryButton("Xuất CSV", UiTheme.IconType.DOWNLOAD);
+        btnExportCsv.addActionListener(e -> onAdminExportCsv());
 
         prgBatchIssue = new JProgressBar(0, 100);
         prgBatchIssue.setStringPainted(true);
@@ -809,9 +836,11 @@ public class MainFrame extends JFrame {
         actionsBody.add(txtBatchInitBalance, "growx, h 30!");
         actionsBody.add(btnBatchIssue, "growx, h 32!, wrap");
 
-        actionsBody.add(btnAdminUnlockSelected, "span 9, split 3, gapright 8, h 32!");
-        actionsBody.add(btnAdminLockSelected, "gapright 8, h 32!");
-        actionsBody.add(btnLoadToPos, "h 32!, wrap");
+        actionsBody.add(btnAdminUnlockSelected, "span 9, split 5, gapright 6, h 32!");
+        actionsBody.add(btnAdminLockSelected, "gapright 6, h 32!");
+        actionsBody.add(btnAdminReplaceCard, "gapright 6, h 32!");
+        actionsBody.add(btnLoadToPos, "gapright 6, h 32!");
+        actionsBody.add(btnExportCsv, "h 32!, wrap");
 
         actionsBody.add(prgBatchIssue, "span 9, growx, h 22!");
 
@@ -883,27 +912,17 @@ public class MainFrame extends JFrame {
     private CardPickerOption buildCardOption(Path eepromPath, String fallbackTag) {
         String cid = SmartCardService.readCardIdFromDisk(eepromPath);
         CardModels.CardSummary sum = SmartCardService.readSummaryFromDisk(eepromPath);
-        String ownerName = findOwnerNameByCardId(cid);
 
         StringBuilder label = new StringBuilder();
         if (cid != null && !cid.isEmpty()) {
-            label.append(cid);
+            label.append("Thẻ ").append(cid);
+        } else if (fallbackTag != null) {
+            label.append(fallbackTag);
         } else {
             label.append(eepromPath.getFileName().toString().replace(".eeprom", ""));
         }
-        if (ownerName != null && !ownerName.isEmpty()) {
-            label.append(" — ").append(ownerName);
-        } else if (fallbackTag != null) {
-            label.append(" — ").append(fallbackTag);
-        } else {
-            label.append(" — Thẻ đã cấp");
-        }
-        if (sum != null) {
-            label.append(" (").append(vndFormat.format(sum.balance)).append(" VND");
-            if (sum.locked) {
-                label.append(" • ĐÃ KHÓA");
-            }
-            label.append(")");
+        if (sum != null && sum.locked) {
+            label.append(" (ĐÃ KHÓA)");
         }
         return new CardPickerOption(eepromPath, false, label.toString());
     }
@@ -973,9 +992,7 @@ public class MainFrame extends JFrame {
             updateCardAndPinBadges();
             refreshCardSummary();
             refreshPublicCardId();
-            JOptionPane.showMessageDialog(this,
-                    "Đã tạo thẻ trắng mới thành công!\nMã PIN mặc định: 123456 | PUK mặc định: 88888888",
-                    "Tạo thẻ mới thành công", JOptionPane.INFORMATION_MESSAGE);
+            onQuickVerifyPin("Thẻ trắng mới (PIN mặc định: 123456)");
             return;
         }
 
@@ -991,26 +1008,32 @@ public class MainFrame extends JFrame {
         updateCardAndPinBadges();
         refreshCardSummary();
         refreshPublicCardId();
-        JOptionPane.showMessageDialog(this,
-                "Đã quẹt thẻ: " + chosen.displayText + "\nVui lòng bấm 'Nhập PIN' để xem hồ sơ chủ thẻ và giao dịch.",
-                "Quẹt thẻ thành công", JOptionPane.INFORMATION_MESSAGE);
+
+        // Nếu thẻ chưa bị khóa -> mở luôn hộp thoại nhập PIN (1 luồng liền mạch)
+        try {
+            if (cardService.getSummary().locked) {
+                showError("Thẻ này hiện ĐANG BỊ KHÓA!\nVui lòng sang Tab 'Bảo mật' dùng mã PUK để mở khóa.");
+            } else {
+                onQuickVerifyPin("Xác thực PIN — " + chosen.displayText);
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     private void refreshPublicCardId() {
+        if (!cardService.isCardInserted()) return;
+        if (!cardService.isPinVerifiedSession()) {
+            lblVisualCardId.setText("ID: ••••••••");
+            return;
+        }
         try {
             String cid = cardService.getCardId();
             if (cid != null && !cid.isEmpty()) {
                 lblVisualCardId.setText("ID: " + cid);
-                if (!cardService.isPinVerifiedSession()) {
-                    lblVisualHolder.setText("Nhập PIN để xem chủ thẻ");
-                    lblVisualHolder.setForeground(new Color(0xFDE68A));
-                }
             } else {
                 lblVisualCardId.setText("ID: (Thẻ trắng)");
-                if (!cardService.isPinVerifiedSession()) {
-                    lblVisualHolder.setText("Thẻ trắng (Chưa gắn chủ thẻ)");
-                    lblVisualHolder.setForeground(new Color(0xCBD5E1));
-                }
+                lblVisualHolder.setText("Thẻ trắng (Chưa gắn chủ thẻ)");
+                lblVisualHolder.setForeground(new Color(0xCBD5E1));
             }
         } catch (Exception ignored) {
         }
@@ -1053,12 +1076,28 @@ public class MainFrame extends JFrame {
     }
 
     private void onQuickVerifyPin() {
-        JPanel dialogPanel = new JPanel(new MigLayout("wrap 1, insets 6 4 4 4, gapy 6", "[260!, fill]"));
+        onQuickVerifyPin("Xác thực mã PIN");
+    }
+
+    private void onQuickVerifyPin(String dialogTitle) {
+        if (!cardService.isCardInserted()) {
+            showError("Chưa cắm thẻ! Hãy bấm 'Quẹt thẻ' trước.");
+            return;
+        }
+        JPanel dialogPanel = new JPanel(new MigLayout("wrap 1, insets 6 4 4 4, gapy 6", "[280!, fill]"));
         dialogPanel.setBackground(Color.WHITE);
         JPasswordField pf = UiTheme.passwordField("", "Nhập mã PIN (4-8 ký tự)");
+        pf.addAncestorListener(new AncestorListener() {
+            @Override
+            public void ancestorAdded(AncestorEvent e) {
+                SwingUtilities.invokeLater(pf::requestFocusInWindow);
+            }
+            @Override public void ancestorRemoved(AncestorEvent e) {}
+            @Override public void ancestorMoved(AncestorEvent e) {}
+        });
         dialogPanel.add(UiTheme.formLabel("Mã PIN của thẻ:"));
-        dialogPanel.add(pf, "h 32!");
-        int ok = JOptionPane.showConfirmDialog(this, dialogPanel, "Xác thực mã PIN nhanh",
+        dialogPanel.add(pf, "h 34!");
+        int ok = JOptionPane.showConfirmDialog(this, dialogPanel, dialogTitle,
                 JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
         if (ok == JOptionPane.OK_OPTION) {
             doVerifyPin(new String(pf.getPassword()));
@@ -1069,14 +1108,72 @@ public class MainFrame extends JFrame {
         try {
             cardService.verifyPin(pin);
             updateCardAndPinBadges();
-            refreshCardSummary();
+            refreshPublicCardId();
             tryLoadPersonalInfoSilently();
-            JOptionPane.showMessageDialog(this, "Xác thực mã PIN thành công!", "Thành công",
-                    JOptionPane.INFORMATION_MESSAGE);
+            // Kiểm tra ngay xem thẻ có bị báo mất / khóa trên hệ thống không
+            if (!ensureCardNotReportedLostOnCloud()) {
+                return;
+            }
+            refreshCardSummary();
+            // Tự động tải đơn đặt sân chưa thanh toán của chủ thẻ (nếu đang trực tuyến)
+            loadBookingsSilently();
         } catch (SmartCardService.CardException ex) {
             updateCardAndPinBadges();
             refreshCardSummary();
             showError(ex.getMessage());
+        }
+    }
+
+    /**
+     * Kiểm tra trạng thái báo mất / khóa từ Cloud Firestore trước mọi thao tác nhạy cảm.
+     * Nếu phát hiện trạng thái "lost" hoặc "locked" -> tự động khóa ngay chip thẻ và trả về false.
+     */
+    private boolean ensureCardNotReportedLostOnCloud() {
+        if (!firebaseService.isConnected()) {
+            return true;
+        }
+        String uid = currentMember.firebaseUid;
+        if (uid == null || uid.isEmpty()) {
+            uid = txtFirebaseUid.getText().trim();
+        }
+        if (uid.isEmpty()) {
+            return true;
+        }
+        try {
+            String cloudStatus = firebaseService.checkCardStatusOnCloud(uid);
+            if ("lost".equalsIgnoreCase(cloudStatus) || "locked".equalsIgnoreCase(cloudStatus)) {
+                cardService.lockCardEmergency();
+                updateCardAndPinBadges();
+                refreshCardSummary();
+                syncAdminRowFromCurrentCard();
+                String reason = "lost".equalsIgnoreCase(cloudStatus) ? "BÁO MẤT trên App Android" : "KHÓA bởi Quản trị viên";
+                showError("CẢNH BÁO BẢO MẬT: Thẻ này đã bị " + reason + "!\nHệ thống đã tự động KHÓA thẻ để bảo vệ số dư.");
+                return false;
+            }
+        } catch (Exception ignored) {
+        }
+        return true;
+    }
+
+    private void loadBookingsSilently() {
+        if (!firebaseService.isConnected()) return;
+        String uid = currentMember.firebaseUid;
+        if (uid == null || uid.isEmpty()) {
+            uid = txtFirebaseUid.getText().trim();
+        }
+        if (uid.isEmpty()) return;
+        try {
+            loadedBookings = firebaseService.fetchUnpaidBookingsForUser(uid);
+            bookingTableModel.setRowCount(0);
+            for (CardModels.BookingItem b : loadedBookings) {
+                bookingTableModel.addRow(new Object[] {
+                        b.bookingId, b.pitchName, b.bookingDate,
+                        b.startTime + " - " + b.endTime,
+                        vndFormat.format(b.totalAmount),
+                        b.bookingStatus + " / " + b.paymentStatus
+                });
+            }
+        } catch (Exception ignored) {
         }
     }
 
@@ -1143,6 +1240,14 @@ public class MainFrame extends JFrame {
                     txtDob.getText(),
                     txtTeamName.getText());
             cardService.savePersonalInfo(info);
+            // Thống nhất kho lưu thẻ: nếu thẻ đã có mã thẻ, tự chuyển về data/cards/<cardId>.eeprom
+            if (info.cardId != null && !info.cardId.trim().isEmpty()) {
+                Path unifiedPath = SmartCardService.getCardFilePath(ADMIN_CARDS_DIR, info.cardId);
+                Path currentPath = cardService.getStoragePath();
+                boolean wasDefaultTemp = currentPath != null
+                        && currentPath.getFileName().toString().equalsIgnoreCase("virtual_card.eeprom");
+                cardService.migrateStoragePath(unifiedPath, wasDefaultTemp);
+            }
             currentMember = info;
             lblVisualCardId.setText("ID: " + info.cardId);
             lblVisualHolder.setText(info.fullName);
@@ -1150,6 +1255,8 @@ public class MainFrame extends JFrame {
 
             syncCardStateToFirebase(true);
             refreshCardSummary();
+            syncAdminRowFromCurrentCard();
+            loadBookingsSilently();
             JOptionPane.showMessageDialog(this, "Đã lưu thông tin chủ thẻ thành công!");
         } catch (Exception ex) {
             showError(ex.getMessage());
@@ -1185,12 +1292,28 @@ public class MainFrame extends JFrame {
     private void onTopUp() {
         try {
             int amount = Integer.parseInt(txtTopUpAmount.getText().trim());
+            if (amount <= 0) {
+                showError("Số tiền nạp phải lớn hơn 0!");
+                return;
+            }
+            if (!ensureCardNotReportedLostOnCloud()) {
+                return;
+            }
+            String holder = (currentMember.fullName == null || currentMember.fullName.isEmpty())
+                    ? "(Thẻ hiện tại)" : currentMember.fullName;
+            int confirm = JOptionPane.showConfirmDialog(this,
+                    String.format("Xác nhận NẠP TIỀN vào thẻ?\n- Chủ thẻ: %s\n- Số tiền nạp: %s VND",
+                            holder, vndFormat.format(amount)),
+                    "Xác nhận nạp tiền", JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE);
+            if (confirm != JOptionPane.YES_OPTION) return;
+
             cardService.topUp(amount);
             syncCardStateToFirebase(false);
             firebaseService.recordCardTransaction(
                     currentMember.firebaseUid, currentMember.cardId,
                     "topup", amount, 0, "Nạp tiền tại quầy POS", "", "");
             refreshCardSummary();
+            syncAdminRowFromCurrentCard();
             JOptionPane.showMessageDialog(this, "Nạp thành công " + vndFormat.format(amount) + " VND vào thẻ!");
         } catch (NumberFormatException nfe) {
             showError("Vui lòng nhập số tiền hợp lệ!");
@@ -1206,6 +1329,15 @@ public class MainFrame extends JFrame {
         int qty = (Integer) spnServiceQty.getValue();
         int total = (int) Math.round(srv.price * qty);
         try {
+            if (!ensureCardNotReportedLostOnCloud()) {
+                return;
+            }
+            int confirm = JOptionPane.showConfirmDialog(this,
+                    String.format("Xác nhận THANH TOÁN DỊCH VỤ?\n- Dịch vụ: %s × %d\n- Tổng tiền: %s VND",
+                            srv.name, qty, vndFormat.format(total)),
+                    "Xác nhận thanh toán dịch vụ", JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE);
+            if (confirm != JOptionPane.YES_OPTION) return;
+
             CardModels.PayResult res = cardService.pay(total, CardConstants.TX_PAY_SERVICE, srv.serviceId);
             syncCardStateToFirebase(false);
             firebaseService.recordCardTransaction(
@@ -1213,6 +1345,7 @@ public class MainFrame extends JFrame {
                     "pay_service", total, res.earnedPoints,
                     "Mua dịch vụ: " + srv.name + " x" + qty, "", res.rsaSignatureBase64);
             refreshCardSummary();
+            syncAdminRowFromCurrentCard();
             JOptionPane.showMessageDialog(this, String.format(
                     "Thanh toán dịch vụ thành công!\nSố tiền: %s VND\nĐiểm cộng thêm: +%d điểm\nSố dư mới: %s VND",
                     vndFormat.format(total), res.earnedPoints, vndFormat.format(res.newBalance)));
@@ -1223,12 +1356,12 @@ public class MainFrame extends JFrame {
 
     private void onLoadBookingsFromFirebase() {
         if (!firebaseService.isConnected()) {
-            showError("Đang ở chế độ Offline Demo. Bạn có thể dùng nút 'Thanh toán tiền sân ngay' bên dưới.");
+            showError("Đang ở chế độ ngoại tuyến. Bạn có thể dùng mục 'Thanh toán tiền sân nhanh tại quầy' bên dưới.");
             return;
         }
         String uid = txtFirebaseUid.getText().trim();
         if (uid.isEmpty()) {
-            showError("Chưa có Firebase UID! Hãy tìm user ở Tab 1 hoặc đọc thông tin thẻ trước.");
+            showError("Chưa có thông tin tài khoản chủ thẻ! Hãy nhập PIN hoặc tìm khách hàng ở Tab 'Chủ thẻ' trước.");
             return;
         }
         try {
@@ -1243,7 +1376,7 @@ public class MainFrame extends JFrame {
                 });
             }
             if (loadedBookings.isEmpty()) {
-                JOptionPane.showMessageDialog(this, "User này không có đơn đặt sân nào chưa thanh toán.");
+                JOptionPane.showMessageDialog(this, "Khách hàng này không có đơn đặt sân nào chờ thanh toán.");
             }
         } catch (Exception ex) {
             showError("Lỗi tải đơn đặt sân: " + ex.getMessage());
@@ -1259,13 +1392,15 @@ public class MainFrame extends JFrame {
         CardModels.BookingItem b = loadedBookings.get(row);
         int amount = (int) Math.round(b.totalAmount);
         try {
-            if ("lost".equalsIgnoreCase(firebaseService.checkCardStatusOnCloud(currentMember.firebaseUid))) {
-                cardService.lockCardEmergency();
-                updateCardAndPinBadges();
-                refreshCardSummary();
-                showError("CẢNH BÁO: Thẻ này đã bị chủ thẻ BÁO MẤT trên app Android! Hệ thống đã tự động KHÓA thẻ.");
+            if (!ensureCardNotReportedLostOnCloud()) {
                 return;
             }
+            int confirm = JOptionPane.showConfirmDialog(this,
+                    String.format("Xác nhận THANH TOÁN & CHECK-IN?\n- Sân: %s\n- Ngày / Giờ: %s (%s - %s)\n- Tổng tiền: %s VND",
+                            b.pitchName, b.bookingDate, b.startTime, b.endTime, vndFormat.format(amount)),
+                    "Xác nhận thanh toán đặt sân", JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE);
+            if (confirm != JOptionPane.YES_OPTION) return;
+
             CardModels.PayResult res = cardService.pay(amount, CardConstants.TX_PAY_BOOKING, b.bookingId);
             firebaseService.markBookingPaidAndCheckedIn(b.bookingId, currentMember.cardId, res.rsaSignatureBase64);
             syncCardStateToFirebase(false);
@@ -1274,10 +1409,11 @@ public class MainFrame extends JFrame {
                     "pay_booking", amount, res.earnedPoints,
                     "Check-in & Thanh toán sân: " + b.pitchName, b.bookingId, res.rsaSignatureBase64);
             refreshCardSummary();
-            onLoadBookingsFromFirebase();
+            syncAdminRowFromCurrentCard();
+            loadBookingsSilently();
             JOptionPane.showMessageDialog(this, String.format(
-                    "CHECK-IN & THANH TOÁN THÀNH CÔNG!\nSân: %s\nSố tiền: %s VND\nĐiểm tích lũy: +%d điểm\nApp Android đã được cập nhật Realtime!",
-                    b.pitchName, vndFormat.format(amount), res.earnedPoints));
+                    "CHECK-IN & THANH TOÁN THÀNH CÔNG!\nSân: %s\nSố tiền: %s VND\nĐiểm tích lũy: +%d điểm\nSố dư mới: %s VND",
+                    b.pitchName, vndFormat.format(amount), res.earnedPoints, vndFormat.format(res.newBalance)));
         } catch (Exception ex) {
             showError(ex.getMessage());
         }
@@ -1286,9 +1422,27 @@ public class MainFrame extends JFrame {
     private void onPayManualPitch() {
         try {
             int amount = Integer.parseInt(txtManualBookingAmount.getText().trim());
+            if (amount <= 0) {
+                showError("Số tiền thanh toán phải lớn hơn 0!");
+                return;
+            }
+            if (!ensureCardNotReportedLostOnCloud()) {
+                return;
+            }
+            int confirm = JOptionPane.showConfirmDialog(this,
+                    String.format("Xác nhận THANH TOÁN TIỀN SÂN tại quầy?\n- Số tiền: %s VND",
+                            vndFormat.format(amount)),
+                    "Xác nhận thanh toán tiền sân", JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE);
+            if (confirm != JOptionPane.YES_OPTION) return;
+
             CardModels.PayResult res = cardService.pay(amount, CardConstants.TX_PAY_BOOKING, "LOCAL-BOOKING");
             syncCardStateToFirebase(false);
+            firebaseService.recordCardTransaction(
+                    currentMember.firebaseUid, currentMember.cardId,
+                    "pay_booking", amount, res.earnedPoints,
+                    "Thanh toán tiền sân trực tiếp tại quầy", "", res.rsaSignatureBase64);
             refreshCardSummary();
+            syncAdminRowFromCurrentCard();
             JOptionPane.showMessageDialog(this, String.format(
                     "Thanh toán tiền sân thành công!\nSố tiền: %s VND\nĐiểm cộng thêm: +%d điểm\nSố dư mới: %s VND",
                     vndFormat.format(amount), res.earnedPoints, vndFormat.format(res.newBalance)));
@@ -1306,6 +1460,15 @@ public class MainFrame extends JFrame {
             return;
         }
         try {
+            if (!ensureCardNotReportedLostOnCloud()) {
+                return;
+            }
+            int confirm = JOptionPane.showConfirmDialog(this,
+                    String.format("Xác nhận ĐỔI QUÀ?\n- Quà tặng: %s\n- Điểm trừ: %d điểm",
+                            reward.name, reward.pointsCost),
+                    "Xác nhận đổi quà", JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE);
+            if (confirm != JOptionPane.YES_OPTION) return;
+
             int remaining = cardService.redeemReward(reward.pointsCost);
             syncCardStateToFirebase(false);
             firebaseService.recordCardTransaction(
@@ -1313,6 +1476,7 @@ public class MainFrame extends JFrame {
                     "redeem_reward", 0, -reward.pointsCost,
                     "Đổi quà: " + reward.name, "", "");
             refreshCardSummary();
+            syncAdminRowFromCurrentCard();
             JOptionPane.showMessageDialog(this, String.format(
                     "Đổi quà '%s' thành công!\nTrừ: %d điểm\nĐiểm còn lại: %d điểm",
                     reward.name, reward.pointsCost, remaining));
@@ -1375,6 +1539,7 @@ public class MainFrame extends JFrame {
             updateCardAndPinBadges();
             refreshCardSummary();
             syncCardStateToFirebase(false);
+            syncAdminRowFromCurrentCard();
             JOptionPane.showMessageDialog(this, "Mở khóa thẻ & đặt lại PIN thành công! Hãy xác thực lại bằng PIN mới.");
         } catch (Exception ex) {
             showError(ex.getMessage());
@@ -1382,14 +1547,56 @@ public class MainFrame extends JFrame {
     }
 
     private void onLockCard() {
+        if (!cardService.isCardInserted()) {
+            showError("Chưa cắm thẻ vào đầu đọc!");
+            return;
+        }
+        int confirm = JOptionPane.showConfirmDialog(this,
+                "Bạn có chắc muốn KHÓA KHẨN CẤP thẻ này?\nSau khi khóa, thẻ sẽ không thể giao dịch cho đến khi mở khóa bằng mã PUK.",
+                "Xác nhận khóa thẻ khẩn cấp", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
+        if (confirm != JOptionPane.YES_OPTION) return;
         try {
             cardService.lockCardEmergency();
             updateCardAndPinBadges();
             refreshCardSummary();
             syncCardStateToFirebase(false);
+            syncAdminRowFromCurrentCard();
             JOptionPane.showMessageDialog(this, "Đã KHÓA thẻ khẩn cấp thành công!");
         } catch (Exception ex) {
             showError(ex.getMessage());
+        }
+    }
+
+    /**
+     * Đồng bộ ngay số dư, điểm, hạng và trạng thái khóa của thẻ đang cắm vào bảng Tab Quản trị.
+     */
+    private void syncAdminRowFromCurrentCard() {
+        if (!cardService.isCardInserted() || adminAllUsers.isEmpty()) return;
+        try {
+            String cid = cardService.getCardId();
+            String uid = currentMember.firebaseUid;
+            CardModels.CardSummary sum = cardService.getSummary();
+            boolean updated = false;
+            for (CardModels.AdminUserCardRow row : adminAllUsers) {
+                boolean matchCard = cid != null && !cid.isEmpty() && cid.equalsIgnoreCase(row.cardId);
+                boolean matchUid = uid != null && !uid.isEmpty() && uid.equals(row.uid);
+                if (matchCard || matchUid) {
+                    if (cid != null && !cid.isEmpty()) {
+                        row.cardId = cid;
+                    }
+                    row.balance = sum.balance;
+                    row.loyaltyPoints = sum.loyaltyPoints;
+                    row.totalSpent = sum.totalSpent;
+                    row.memberTier = sum.getTierKey();
+                    row.cardStatus = sum.locked ? "locked" : "active";
+                    updated = true;
+                    break;
+                }
+            }
+            if (updated) {
+                applyAdminFilter();
+            }
+        } catch (Exception ignored) {
         }
     }
 
@@ -1803,15 +2010,237 @@ public class MainFrame extends JFrame {
         updateCardAndPinBadges();
         refreshCardSummary();
         refreshPublicCardId();
-        JOptionPane.showMessageDialog(this,
-                "Đã nạp thẻ " + row.cardId + " (" + row.displayName + ") vào đầu đọc POS!\nVui lòng bấm 'Nhập PIN nhanh' để xác thực phiên làm việc.",
-                "Chuyển thẻ vào POS thành công", JOptionPane.INFORMATION_MESSAGE);
+        try {
+            if (cardService.getSummary().locked) {
+                showError("Thẻ " + row.cardId + " hiện ĐANG BỊ KHÓA!\nVui lòng mở khóa trước khi sử dụng.");
+            } else {
+                onQuickVerifyPin("Xác thực PIN — Thẻ " + row.cardId);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void onToggleAdminMode() {
+        if (isAdminMode) {
+            setAdminMode(false);
+            return;
+        }
+        JPanel dlg = new JPanel(new MigLayout("wrap 1, insets 6 4 4 4, gapy 6", "[290!, fill]"));
+        dlg.setBackground(Color.WHITE);
+        JPasswordField pf = UiTheme.passwordField("", "Nhập mật khẩu Admin (mặc định: admin123)");
+        pf.addAncestorListener(new AncestorListener() {
+            @Override
+            public void ancestorAdded(AncestorEvent e) {
+                SwingUtilities.invokeLater(pf::requestFocusInWindow);
+            }
+            @Override public void ancestorRemoved(AncestorEvent e) {}
+            @Override public void ancestorMoved(AncestorEvent e) {}
+        });
+        dlg.add(UiTheme.formLabel("Mật khẩu Quản trị viên:"));
+        dlg.add(pf, "h 34!");
+
+        int ok = JOptionPane.showConfirmDialog(this, dlg, "Đăng nhập chế độ Quản trị Admin",
+                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
+        if (ok != JOptionPane.OK_OPTION) return;
+
+        String entered = new String(pf.getPassword());
+        if (!ADMIN_PASSCODE.equals(entered)) {
+            showError("Mật khẩu Quản trị viên không chính xác!");
+            return;
+        }
+        setAdminMode(true);
+    }
+
+    private void setAdminMode(boolean enableAdmin) {
+        this.isAdminMode = enableAdmin;
+        int adminIdx = mainTabs.indexOfComponent(adminTabPanel);
+        if (enableAdmin) {
+            if (adminIdx < 0) {
+                mainTabs.addTab("Quản trị",
+                        new UiTheme.VectorIcon(UiTheme.IconType.USERS, 14, UiTheme.BRAND_NAVY),
+                        adminTabPanel);
+            }
+            mainTabs.setSelectedComponent(adminTabPanel);
+            if (changePukCard != null) changePukCard.setVisible(true);
+            btnAdminAuth.setText("Thoát Admin");
+            btnAdminAuth.setIcon(new UiTheme.VectorIcon(UiTheme.IconType.SHIELD, 15, Color.WHITE));
+            btnAdminAuth.putClientProperty("FlatLaf.style",
+                    "background:#D97706; hoverBackground:#B45309; pressedBackground:#92400E;"
+                            + "foreground:#FFFFFF; borderWidth:0; focusWidth:2; arc:8; margin:6,14,6,14");
+            onAdminLoadUsers(true);
+        } else {
+            if (adminIdx >= 0) {
+                mainTabs.removeTabAt(adminIdx);
+            }
+            if (changePukCard != null) changePukCard.setVisible(false);
+            btnAdminAuth.setText("Đăng nhập Admin");
+            btnAdminAuth.setIcon(new UiTheme.VectorIcon(UiTheme.IconType.SHIELD, 15, UiTheme.TEXT_SECONDARY));
+            btnAdminAuth.putClientProperty("FlatLaf.style",
+                    "background:#FFFFFF; hoverBackground:#F1F5F9; pressedBackground:#E2E8F0;"
+                            + "foreground:#0F172A; borderColor:#CBD5E1; hoverBorderColor:#94A3B8;"
+                            + "borderWidth:1; arc:8; margin:6,12,6,12");
+        }
+        revalidate();
+        repaint();
+    }
+
+    private void onAdminReplaceLostCard() {
+        List<CardModels.AdminUserCardRow> selected = getSelectedAdminRows();
+        if (selected.size() != 1 || !selected.get(0).hasCard()) {
+            showError("Hãy chọn đúng 1 người dùng ĐÃ CÓ THẺ để cấp lại thẻ mới (giữ nguyên số dư & điểm)!");
+            return;
+        }
+        CardModels.AdminUserCardRow row = selected.get(0);
+        String oldCardId = row.cardId;
+        String prefix = txtBatchPrefix.getText().trim();
+        if (prefix.isEmpty()) prefix = "FC-2026-";
+        int nextNum = (Integer) spnBatchStartNum.getValue();
+        String newCardId = prefix + String.format("%04d", nextNum);
+
+        String initPin = new String(txtBatchInitPin.getPassword()).trim();
+        if (initPin.isEmpty()) initPin = "123456";
+        if (initPin.length() < 4 || initPin.length() > CardConstants.PIN_MAX_SIZE) {
+            showError("Mã PIN khởi tạo phải có từ 4 đến " + CardConstants.PIN_MAX_SIZE + " ký tự!");
+            return;
+        }
+
+        // Đọc số dư/điểm mới nhất nếu có file EEPROM cũ
+        Path oldFile = SmartCardService.getCardFilePath(ADMIN_CARDS_DIR, oldCardId);
+        int curBal = row.balance;
+        int curPts = row.loyaltyPoints;
+        int curSpent = row.totalSpent;
+        if (Files.isRegularFile(oldFile)) {
+            CardModels.CardSummary s = SmartCardService.readSummaryFromDisk(oldFile);
+            if (s != null) {
+                curBal = Math.max(curBal, s.balance);
+                curPts = Math.max(curPts, s.loyaltyPoints);
+                curSpent = Math.max(curSpent, s.totalSpent);
+            }
+        }
+
+        int confirm = JOptionPane.showConfirmDialog(this,
+                String.format(
+                        "Xác nhận CẤP LẠI THẺ MỚI cho khách hàng?\n"
+                                + "- Chủ thẻ: %s\n"
+                                + "- Khóa vĩnh viễn thẻ cũ: %s\n"
+                                + "- Mã thẻ mới: %s (PIN khởi tạo: %s)\n"
+                                + "- Chuyển nguyên vẹn: Số dư %s VND | %d điểm | Hạng %s",
+                        row.displayName, oldCardId, newCardId, initPin,
+                        vndFormat.format(curBal), curPts, row.getTierDisplay()),
+                "Xác nhận cấp lại thẻ bị mất", JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE);
+        if (confirm != JOptionPane.YES_OPTION) return;
+
+        try {
+            // Nếu thẻ cũ đang cắm trên đầu đọc POS -> khóa & rút ra ngay
+            if (cardService.isCardInserted()) {
+                try {
+                    if (oldCardId.equalsIgnoreCase(cardService.getCardId())) {
+                        cardService.lockCardEmergency();
+                        onEjectCard();
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+
+            Path newFile = SmartCardService.getCardFilePath(ADMIN_CARDS_DIR, newCardId);
+            CardModels.MemberInfo newInfo = new CardModels.MemberInfo(
+                    newCardId, row.uid, row.displayName, row.phoneNumber,
+                    (row.dateOfBirth == null || row.dateOfBirth.isEmpty()) ? "01/01/2000" : row.dateOfBirth,
+                    "Thành viên Sân Bóng"
+            );
+
+            SmartCardService.IssuedCardResult res = SmartCardService.replaceLostCardForUser(
+                    oldFile, newInfo, initPin, curBal, curPts, curSpent, newFile);
+
+            if (firebaseService.isConnected() && row.uid != null && !row.uid.startsWith("local_")) {
+                firebaseService.syncCardToUser(row.uid, newCardId, res.summary, res.rsaPublicKeyBase64);
+                firebaseService.recordCardTransaction(
+                        row.uid, newCardId, "replace_card", 0, 0,
+                        "Cấp lại thẻ mới thay thế thẻ " + oldCardId + " (giữ nguyên số dư & điểm)", "", "");
+            }
+
+            row.cardId = newCardId;
+            row.cardStatus = "active";
+            row.balance = res.summary.balance;
+            row.loyaltyPoints = res.summary.loyaltyPoints;
+            row.totalSpent = res.summary.totalSpent;
+            row.memberTier = res.summary.getTierKey();
+            row.hasLocalEeprom = true;
+            row.selected = false;
+
+            spnBatchStartNum.setValue(nextNum + 1);
+            applyAdminFilter();
+            prgBatchIssue.setValue(100);
+            prgBatchIssue.setString("Đã cấp lại thẻ " + newCardId + " thay cho " + oldCardId);
+
+            JOptionPane.showMessageDialog(this,
+                    String.format(
+                            "CẤP LẠI THẺ THÀNH CÔNG!\n- Thẻ cũ %s đã bị khóa vĩnh viễn\n- Thẻ mới: %s (PIN: %s)\n- Số dư đã chuyển: %s VND | Điểm: %d điểm",
+                            oldCardId, newCardId, initPin, vndFormat.format(res.summary.balance), res.summary.loyaltyPoints),
+                    "Cấp lại thẻ thành công", JOptionPane.INFORMATION_MESSAGE);
+        } catch (Exception ex) {
+            showError("Lỗi cấp lại thẻ: " + ex.getMessage());
+        }
+    }
+
+    private void onAdminExportCsv() {
+        List<CardModels.AdminUserCardRow> rowsToExport = adminFilteredUsers.isEmpty() ? adminAllUsers : adminFilteredUsers;
+        if (rowsToExport.isEmpty()) {
+            showError("Không có dữ liệu người dùng để xuất!");
+            return;
+        }
+        JFileChooser chooser = new JFileChooser();
+        chooser.setDialogTitle("Lưu danh sách thẻ thành viên (CSV)");
+        chooser.setSelectedFile(new File("danh_sach_the_thanh_vien.csv"));
+        if (chooser.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) {
+            return;
+        }
+        File target = chooser.getSelectedFile();
+        if (!target.getName().toLowerCase(Locale.ROOT).endsWith(".csv")) {
+            target = new File(target.getParentFile(), target.getName() + ".csv");
+        }
+        try (BufferedWriter bw = Files.newBufferedWriter(target.toPath(), StandardCharsets.UTF_8)) {
+            // Ghi UTF-8 BOM để Microsoft Excel mở tiếng Việt có dấu không bị lỗi font
+            bw.write('\uFEFF');
+            bw.write("STT,Ma_The,Ho_Va_Ten,Email,So_Dien_Thoai,Trang_Thai,So_Du_VND,Diem_Tich_Luy,Hang_Thanh_Vien,Ma_Tai_Khoan_UID");
+            bw.newLine();
+            for (int i = 0; i < rowsToExport.size(); i++) {
+                CardModels.AdminUserCardRow r = rowsToExport.get(i);
+                bw.write(String.join(",",
+                        String.valueOf(i + 1),
+                        csvEscape(r.hasCard() ? r.cardId : ""),
+                        csvEscape(r.displayName),
+                        csvEscape(r.email),
+                        csvEscape(r.phoneNumber),
+                        csvEscape(r.getStatusLabel()),
+                        String.valueOf(r.balance),
+                        String.valueOf(r.loyaltyPoints),
+                        csvEscape(r.getTierDisplay()),
+                        csvEscape(r.uid)));
+                bw.newLine();
+            }
+            JOptionPane.showMessageDialog(this,
+                    "Đã xuất " + rowsToExport.size() + " dòng dữ liệu ra file:\n" + target.getAbsolutePath(),
+                    "Xuất CSV thành công", JOptionPane.INFORMATION_MESSAGE);
+        } catch (Exception ex) {
+            showError("Lỗi xuất file CSV: " + ex.getMessage());
+        }
+    }
+
+    private static String csvEscape(String val) {
+        if (val == null) return "";
+        String s = val.replace("\"", "\"\"");
+        if (s.contains(",") || s.contains("\"") || s.contains("\n") || s.contains("\r")) {
+            return "\"" + s + "\"";
+        }
+        return s;
     }
 
     private void setAdminControlsEnabled(boolean enabled) {
         if (btnBatchIssue != null) btnBatchIssue.setEnabled(enabled);
         if (btnAdminLockSelected != null) btnAdminLockSelected.setEnabled(enabled);
         if (btnAdminUnlockSelected != null) btnAdminUnlockSelected.setEnabled(enabled);
+        if (btnAdminReplaceCard != null) btnAdminReplaceCard.setEnabled(enabled);
     }
 
     private static int extractTrailingNumber(String cardId) {
@@ -1838,17 +2267,43 @@ public class MainFrame extends JFrame {
             return;
         try {
             CardModels.CardSummary s = cardService.getSummary();
-            lblVisualBalance.setText(vndFormat.format(s.balance) + " VND");
-            lblVisualPoints.setText("Điểm tích lũy: " + s.loyaltyPoints + " điểm");
-            lblVisualSpent.setText("Tổng chi tiêu: " + vndFormat.format(s.totalSpent) + " VND");
-            lblVisualTier.setText("Hạng " + s.getTierName());
             lblVisualTries.setText("Số lần thử PIN: " + s.pinTriesRemaining + " | PUK: " + s.pukTriesRemaining
                     + (s.locked ? " (ĐÃ KHÓA)" : ""));
-            updateTierProgress(s.totalSpent);
 
             if (s.locked) {
                 lblPinStatus.updateState("Thẻ đã khóa", UiTheme.RED_BG, UiTheme.RED, UiTheme.RED_TEXT);
             }
+
+            // Chưa nhập PIN -> ẩn toàn bộ thông tin tài chính, hạng, lịch sử và hồ sơ chủ thẻ
+            if (!cardService.isPinVerifiedSession()) {
+                lblVisualCardId.setText("ID: ••••••••");
+                lblVisualHolder.setText(s.locked ? "Thẻ đã bị khóa" : "Vui lòng nhập PIN");
+                lblVisualHolder.setForeground(s.locked ? new Color(0xFCA5A5) : new Color(0xFDE68A));
+                lblVisualTier.setText("Hạng: •••");
+                lblVisualBalance.setText("•••••• VND");
+                lblVisualPoints.setText("Điểm tích lũy: •••");
+                lblVisualSpent.setText("Tổng chi tiêu: •••");
+                if (prgTierProgress != null) {
+                    prgTierProgress.setValue(0);
+                    prgTierProgress.setString("•••");
+                }
+                if (lblTierNextHint != null) {
+                    lblTierNextHint.setText(s.locked
+                            ? "Thẻ đang bị khóa — Vui lòng dùng mã PUK để mở khóa"
+                            : "Nhập mã PIN để xem thông tin chi tiết của thẻ");
+                }
+                txTableModel.setRowCount(0);
+                bookingTableModel.setRowCount(0);
+                loadedBookings.clear();
+                setMemberProfileVisible(false);
+                return;
+            }
+
+            lblVisualBalance.setText(vndFormat.format(s.balance) + " VND");
+            lblVisualPoints.setText("Điểm tích lũy: " + s.loyaltyPoints + " điểm");
+            lblVisualSpent.setText("Tổng chi tiêu: " + vndFormat.format(s.totalSpent) + " VND");
+            lblVisualTier.setText("Hạng " + s.getTierName());
+            updateTierProgress(s.totalSpent);
 
             List<CardModels.CardTxRecord> history = cardService.getOnCardTxHistory();
             txTableModel.setRowCount(0);

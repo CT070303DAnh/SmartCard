@@ -818,6 +818,15 @@ public class FootballMemberApplet extends Applet {
         rsaPrivateKey.setExponent(data, pos, rsaPrivExpLen);
     }
 
+    /**
+     * Chuyen so du, diem tich luy va tong chi tieu sang the cap lai (chi dung boi tang Admin jCardSim).
+     */
+    public void seedFinancialState(int initialBalance, int initialPoints, int initialTotalSpent) {
+        this.balance = initialBalance < 0 ? 0 : initialBalance;
+        this.loyaltyPoints = initialPoints < 0 ? 0 : initialPoints;
+        this.totalSpent = initialTotalSpent < 0 ? 0 : initialTotalSpent;
+    }
+
     // =========================================================================
     // HELPER DOC / GHI INT 4-BYTE BIG-ENDIAN
     // =========================================================================

@@ -175,6 +175,24 @@ public class SmartCardService {
         return insertOrReinsertCard();
     }
 
+    /**
+     * Chuyen file luu tru cua the dang cam sang duong dan moi (thong nhat kho luu data/cards/<cardId>.eeprom)
+     * va xoa file tam cu (neu la data/virtual_card.eeprom).
+     */
+    public void migrateStoragePath(Path newStoragePath, boolean deleteOldFile) {
+        if (newStoragePath == null) return;
+        Path oldPath = this.storagePath;
+        this.storagePath = newStoragePath;
+        persistEepromIfConfigured();
+        if (deleteOldFile && oldPath != null
+                && !oldPath.toAbsolutePath().equals(newStoragePath.toAbsolutePath())) {
+            try {
+                Files.deleteIfExists(oldPath);
+            } catch (IOException ignored) {
+            }
+        }
+    }
+
     public static Path getCardFilePath(Path cardsDir, String cardId) {
         String safe = (cardId == null ? "card" : cardId.trim().replaceAll("[^A-Za-z0-9_-]", "_"));
         if (safe.isEmpty()) {
@@ -218,6 +236,67 @@ public class SmartCardService {
         result.summary = issuer.getSummary();
         result.rsaPublicKeyBase64 = issuer.getCardRsaPublicKeyBase64();
         result.eepromPath = targetEepromPath;
+        issuer.ejectCard();
+        return result;
+    }
+
+    /**
+     * Cap lai the moi cho khach bao mat / hong the:
+     * 1. Khoa vinh vien the cu (neu co file EEPROM cu) va doc so du/diem/tong chi tieu tu the cu.
+     * 2. Tao the moi hoan toan (khoa AES-128 & RSA-1024 moi), ghi thong tin ca nhan, dat PIN khoi tao.
+     * 3. Chuyen nguyen ven so du, diem tich luy va tong chi tieu (giu nguyen hang thanh vien) sang the moi.
+     */
+    public static IssuedCardResult replaceLostCardForUser(
+            Path oldCardEepromPath,
+            CardModels.MemberInfo newInfo,
+            String initialPin,
+            int fallbackBalance,
+            int fallbackPoints,
+            int fallbackTotalSpent,
+            Path newCardEepromPath) throws CardException {
+        if (newInfo == null || newInfo.cardId == null || newInfo.cardId.trim().isEmpty()) {
+            throw new CardException("Mã thẻ mới không được để trống!", 0x6A80);
+        }
+        String pinToSet = (initialPin == null || initialPin.isEmpty()) ? "123456" : initialPin;
+        validatePinFormat(pinToSet, "Mã PIN khởi tạo");
+
+        int transferBalance = Math.max(0, fallbackBalance);
+        int transferPoints = Math.max(0, fallbackPoints);
+        int transferTotalSpent = Math.max(0, fallbackTotalSpent);
+
+        // 1. Doc so du/diem tu the cu (uu tien du lieu EEPROM) va khoa vinh vien the cu
+        if (oldCardEepromPath != null && Files.isRegularFile(oldCardEepromPath)) {
+            CardModels.CardSummary oldSum = readSummaryFromDisk(oldCardEepromPath);
+            if (oldSum != null) {
+                transferBalance = Math.max(transferBalance, oldSum.balance);
+                transferPoints = Math.max(transferPoints, oldSum.loyaltyPoints);
+                transferTotalSpent = Math.max(transferTotalSpent, oldSum.totalSpent);
+            }
+            lockCardFileOnDisk(oldCardEepromPath);
+        }
+
+        // 2. Khoi tao the moi voi khoa AES & RSA moi hoan toan
+        SmartCardService issuer = new SmartCardService();
+        issuer.setStoragePath(newCardEepromPath);
+        issuer.insertNewSimulatedCard();
+        issuer.verifyPin("123456");
+        if (!"123456".equals(pinToSet)) {
+            issuer.changePin("123456", pinToSet);
+        }
+        issuer.writePersonalInfoPayload(newInfo);
+
+        // 3. Chuyen nguyen ven so du, diem va tong chi tieu (giu nguyen hang thanh vien)
+        Applet app = issuer.simulatorRuntime.resolveApplet(issuer.appletAID);
+        if (app instanceof FootballMemberApplet) {
+            ((FootballMemberApplet) app).seedFinancialState(transferBalance, transferPoints, transferTotalSpent);
+        }
+        issuer.persistEepromIfConfigured();
+
+        IssuedCardResult result = new IssuedCardResult();
+        result.cardId = newInfo.cardId.trim();
+        result.summary = issuer.getSummary();
+        result.rsaPublicKeyBase64 = issuer.getCardRsaPublicKeyBase64();
+        result.eepromPath = newCardEepromPath;
         issuer.ejectCard();
         return result;
     }

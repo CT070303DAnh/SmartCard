@@ -175,6 +175,8 @@ public class FirebaseSyncService {
                 row.balance = bal != null ? (int) Math.round(bal) : 0;
                 Long pts = d.getLong("loyaltyPoints");
                 row.loyaltyPoints = pts != null ? pts.intValue() : 0;
+                Double spent = d.getDouble("totalSpent");
+                row.totalSpent = spent != null ? (int) Math.round(spent) : 0;
                 row.memberTier = safeString(d.getString("memberTier"), "bronze");
                 rows.add(row);
             }
