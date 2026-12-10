@@ -167,4 +167,51 @@ public final class CardModels {
             return String.format("%s (%d điểm) - %s", name, pointsCost, description);
         }
     }
+
+    /**
+     * Dong du lieu quan tri nguoi dung & the thanh vien trong Tab Admin.
+     */
+    public static class AdminUserCardRow {
+        public boolean selected;
+        public String uid;
+        public String displayName;
+        public String email;
+        public String phoneNumber;
+        public String dateOfBirth;
+        public String cardId;
+        public String cardStatus; // "unissued", "active", "locked", "lost"
+        public int balance;
+        public int loyaltyPoints;
+        public String memberTier;
+        public boolean hasLocalEeprom;
+
+        public AdminUserCardRow() {
+            this.cardStatus = "unissued";
+            this.memberTier = "bronze";
+        }
+
+        public boolean hasCard() {
+            return cardId != null && !cardId.trim().isEmpty();
+        }
+
+        public String getStatusLabel() {
+            if (!hasCard() || "unissued".equalsIgnoreCase(cardStatus)) {
+                return "Chưa cấp thẻ";
+            }
+            if ("lost".equalsIgnoreCase(cardStatus)) {
+                return "Báo mất";
+            }
+            if ("locked".equalsIgnoreCase(cardStatus)) {
+                return "Đã khóa";
+            }
+            return "Đang hoạt động";
+        }
+
+        public String getTierDisplay() {
+            if ("vip".equalsIgnoreCase(memberTier)) return "VIP";
+            if ("gold".equalsIgnoreCase(memberTier)) return "Vàng";
+            if ("silver".equalsIgnoreCase(memberTier)) return "Bạc";
+            return "Đồng";
+        }
+    }
 }

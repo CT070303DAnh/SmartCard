@@ -20,10 +20,15 @@ import java.security.KeyFactory;
 import java.security.PublicKey;
 import java.security.Signature;
 import java.security.spec.RSAPublicKeySpec;
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.time.format.ResolverStyle;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 /**
  * Tang dich vu giao tiep APDU giua phan mem POS (NetBeans) va The ao jCardSim.
@@ -31,7 +36,8 @@ import java.util.function.Consumer;
 public class SmartCardService {
 
     /**
-     * Subclass nho cua SimulatorRuntime de truy cap instance Applet cho viec luu/nap EEPROM ao.
+     * Subclass nho cua SimulatorRuntime de truy cap instance Applet cho viec
+     * luu/nap EEPROM ao.
      */
     private static class PersistentSimulatorRuntime extends SimulatorRuntime {
         public Applet resolveApplet(AID aid) {
@@ -69,7 +75,8 @@ public class SmartCardService {
     }
 
     /**
-     * Khoi tao the ao jCardSim moi hoan toan (cai dat va chon FootballMemberApplet).
+     * Khoi tao the ao jCardSim moi hoan toan (cai dat va chon
+     * FootballMemberApplet).
      * Neu co cau hinh storagePath, ghi de file EEPROM moi len o cung.
      */
     public void insertNewSimulatedCard() {
@@ -86,10 +93,13 @@ public class SmartCardService {
 
     /**
      * Dua the ao vao dau doc:
-     * - Neu da co the trong RAM (vi du sau khi rut the): dua lai chinh the do vao dau doc,
-     *   giu nguyen EEPROM va reset phien xac thuc PIN.
-     * - Neu chua co trong RAM nhung co file EEPROM da luu tren o cung (khi chay lai chuong trinh):
-     *   tu dong nap lai toan bo du lieu EEPROM tu file (PIN moi, PUK moi, so du, diem, AES, RSA).
+     * - Neu da co the trong RAM (vi du sau khi rut the): dua lai chinh the do vao
+     * dau doc,
+     * giu nguyen EEPROM va reset phien xac thuc PIN.
+     * - Neu chua co trong RAM nhung co file EEPROM da luu tren o cung (khi chay lai
+     * chuong trinh):
+     * tu dong nap lai toan bo du lieu EEPROM tu file (PIN moi, PUK moi, so du,
+     * diem, AES, RSA).
      * - Neu chua co the nao: tao the ao moi (PIN mac dinh 123456).
      *
      * @return true neu tao the moi, false neu nap/dua lai the hien co.
@@ -150,7 +160,137 @@ public class SmartCardService {
     }
 
     /**
-     * Luu trang thai EEPROM hien tai cua the ao ra o cung (ghi atomic qua file tam).
+     * Chuyen dau doc POS sang mot file EEPROM the khac (dung khi Admin chon the cua 1 nguoi dung).
+     */
+    public boolean switchCardFile(Path newStoragePath) {
+        if (isCardInserted()) {
+            ejectCard();
+        }
+        this.simulator = null;
+        this.simulatorRuntime = null;
+        this.appletAID = null;
+        this.cardInserted = false;
+        this.pinVerifiedSession = false;
+        this.storagePath = newStoragePath;
+        return insertOrReinsertCard();
+    }
+
+    public static Path getCardFilePath(Path cardsDir, String cardId) {
+        String safe = (cardId == null ? "card" : cardId.trim().replaceAll("[^A-Za-z0-9_-]", "_"));
+        if (safe.isEmpty()) {
+            safe = "card";
+        }
+        return cardsDir.resolve(safe + ".eeprom");
+    }
+
+    /**
+     * Cap phat 1 the ao moi cho nguoi dung (sinh khoa AES-128 & RSA-1024 rieng biet,
+     * dat PIN khoi tao, luu thong tin ma hoa, nap so du ban dau va luu ra file .eeprom).
+     */
+    public static IssuedCardResult issueCardForUser(
+            CardModels.MemberInfo info,
+            String initialPin,
+            int initialBalance,
+            Path targetEepromPath) throws CardException {
+        if (info == null || info.cardId == null || info.cardId.trim().isEmpty()) {
+            throw new CardException("Mã thẻ (Card ID) không được để trống!", 0x6A80);
+        }
+        String pinToSet = (initialPin == null || initialPin.isEmpty()) ? "123456" : initialPin;
+        validatePinFormat(pinToSet, "Mã PIN khởi tạo");
+        if (initialBalance < 0) {
+            throw new CardException("Số dư khởi tạo không được âm!", CardConstants.SW_INVALID_AMOUNT & 0xFFFF);
+        }
+
+        SmartCardService issuer = new SmartCardService();
+        issuer.setStoragePath(targetEepromPath);
+        issuer.insertNewSimulatedCard();
+        issuer.verifyPin("123456");
+        if (!"123456".equals(pinToSet)) {
+            issuer.changePin("123456", pinToSet);
+        }
+        issuer.writePersonalInfoPayload(info);
+        if (initialBalance > 0) {
+            issuer.topUp(initialBalance);
+        }
+
+        IssuedCardResult result = new IssuedCardResult();
+        result.cardId = info.cardId.trim();
+        result.summary = issuer.getSummary();
+        result.rsaPublicKeyBase64 = issuer.getCardRsaPublicKeyBase64();
+        result.eepromPath = targetEepromPath;
+        issuer.ejectCard();
+        return result;
+    }
+
+    /**
+     * Khoa the trong file EEPROM tren o cung. Tra ve true neu tim thay & khoa thanh cong.
+     */
+    public static boolean lockCardFileOnDisk(Path eepromPath) throws CardException {
+        if (eepromPath == null || !Files.isRegularFile(eepromPath)) {
+            return false;
+        }
+        SmartCardService svc = new SmartCardService();
+        svc.setStoragePath(eepromPath);
+        svc.insertOrReinsertCard();
+        svc.lockCardEmergency();
+        svc.ejectCard();
+        return true;
+    }
+
+    /**
+     * Mo khoa the trong file EEPROM bang ma PUK Admin va dat lai PIN.
+     * Tra ve true neu tim thay & mo khoa thanh cong.
+     */
+    public static boolean unlockCardFileOnDisk(Path eepromPath, String adminPuk, String resetPin) throws CardException {
+        if (eepromPath == null || !Files.isRegularFile(eepromPath)) {
+            return false;
+        }
+        SmartCardService svc = new SmartCardService();
+        svc.setStoragePath(eepromPath);
+        svc.insertOrReinsertCard();
+        svc.unblockPinWithPuk(adminPuk, resetPin);
+        svc.ejectCard();
+        return true;
+    }
+
+    /**
+     * Doc nhanh thong tin tom tat (so du, diem, trang thai khoa) tu 1 file EEPROM tren o cung.
+     */
+    public static CardModels.CardSummary readSummaryFromDisk(Path eepromPath) {
+        if (eepromPath == null || !Files.isRegularFile(eepromPath)) {
+            return null;
+        }
+        try {
+            SmartCardService svc = new SmartCardService();
+            svc.setStoragePath(eepromPath);
+            svc.insertOrReinsertCard();
+            return svc.getSummary();
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * Doc nhanh Card ID cong khai (khong can PIN) tu 1 file EEPROM tren o cung.
+     */
+    public static String readCardIdFromDisk(Path eepromPath) {
+        if (eepromPath == null || !Files.isRegularFile(eepromPath)) {
+            return "";
+        }
+        try {
+            SmartCardService svc = new SmartCardService();
+            svc.setStoragePath(eepromPath);
+            svc.insertOrReinsertCard();
+            String id = svc.getCardId();
+            return id == null ? "" : id.trim();
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    /**
+     * Luu trang thai EEPROM hien tai cua the ao ra o cung (ghi atomic qua file
+     * tam).
      */
     public void persistEepromIfConfigured() {
         if (storagePath == null || simulatorRuntime == null || appletAID == null) {
@@ -319,7 +459,60 @@ public class SmartCardService {
         return new String(resp.getData(), StandardCharsets.UTF_8);
     }
 
+    private static final Pattern VN_PHONE_PATTERN = Pattern.compile("^(0|\\+84)[35789]\\d{8}$");
+    private static final DateTimeFormatter STRICT_DOB_FORMATTER = DateTimeFormatter
+            .ofPattern("dd/MM/uuuu")
+            .withResolverStyle(ResolverStyle.STRICT);
+
+    public static void validatePersonalInfo(CardModels.MemberInfo info) throws CardException {
+        if (info == null) {
+            throw new CardException("Thông tin chủ thẻ không được để trống!", 0x6A80);
+        }
+        validatePhoneNumber(info.phoneNumber);
+        validateDateOfBirth(info.dateOfBirth);
+    }
+
+    public static void validatePhoneNumber(String phone) throws CardException {
+        String trimmed = phone == null ? "" : phone.trim();
+        if (trimmed.isEmpty()) {
+            throw new CardException("Vui lòng nhập số điện thoại!", 0x6A80);
+        }
+        if (!VN_PHONE_PATTERN.matcher(trimmed).matches()) {
+            throw new CardException(
+                    "Số điện thoại không hợp lệ! Vui lòng nhập 10 chữ số bắt đầu bằng 03, 05, 07, 08, 09 (hoặc +84).",
+                    0x6A80);
+        }
+    }
+
+    public static void validateDateOfBirth(String dob) throws CardException {
+        String trimmed = dob == null ? "" : dob.trim();
+        if (trimmed.isEmpty()) {
+            throw new CardException("Vui lòng nhập ngày sinh (định dạng dd/MM/yyyy)!", 0x6A80);
+        }
+        LocalDate parsed;
+        try {
+            parsed = LocalDate.parse(trimmed, STRICT_DOB_FORMATTER);
+        } catch (DateTimeParseException ex) {
+            throw new CardException(
+                    "Ngày sinh không hợp lệ! Vui lòng nhập đúng định dạng dd/MM/yyyy và ngày có thực (ví dụ: 15/08/2002).",
+                    0x6A80);
+        }
+        LocalDate today = LocalDate.now();
+        if (parsed.isAfter(today)) {
+            throw new CardException("Ngày sinh không được lớn hơn ngày hiện tại!", 0x6A80);
+        }
+        if (parsed.isBefore(today.minusYears(120))) {
+            throw new CardException("Ngày sinh không hợp lệ (tuổi vượt quá 120)!", 0x6A80);
+        }
+    }
+
     public void savePersonalInfo(CardModels.MemberInfo info) throws CardException {
+        requireCard();
+        validatePersonalInfo(info);
+        writePersonalInfoPayload(info);
+    }
+
+    private void writePersonalInfoPayload(CardModels.MemberInfo info) throws CardException {
         requireCard();
         if (info.cardId != null && !info.cardId.isEmpty()) {
             setCardId(info.cardId);
@@ -505,7 +698,8 @@ public class SmartCardService {
 
     private void checkSW(ResponseAPDU resp, String errorPrefix) throws CardException {
         int sw = resp.getSW();
-        if (sw == 0x9000) return;
+        if (sw == 0x9000)
+            return;
         if (sw == (CardConstants.SW_PIN_VERIFICATION_REQUIRED & 0xFFFF)) {
             throw new CardException("Vui lòng xác thực mã PIN trước khi thực hiện thao tác này!", sw);
         }
@@ -536,7 +730,8 @@ public class SmartCardService {
     }
 
     public static String toHex(byte[] bytes) {
-        if (bytes == null || bytes.length == 0) return "(rong)";
+        if (bytes == null || bytes.length == 0)
+            return "(rong)";
         StringBuilder sb = new StringBuilder(bytes.length * 3);
         for (byte b : bytes) {
             sb.append(String.format("%02X ", b));
@@ -546,6 +741,13 @@ public class SmartCardService {
 
     private static String hexSW(int sw) {
         return String.format("%04X", sw & 0xFFFF);
+    }
+
+    public static class IssuedCardResult {
+        public String cardId;
+        public CardModels.CardSummary summary;
+        public String rsaPublicKeyBase64;
+        public Path eepromPath;
     }
 
     public static class CardException extends Exception {

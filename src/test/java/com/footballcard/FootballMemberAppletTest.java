@@ -119,6 +119,34 @@ public class FootballMemberAppletTest {
     }
 
     @Test
+    void testValidatePhoneAndDateOfBirth() throws Exception {
+        card.verifyPin("123456");
+
+        // SDT khong hop le (thieu so, sai dau so, chua chu)
+        assertThrows(SmartCardService.CardException.class, () -> card.savePersonalInfo(
+                new CardModels.MemberInfo("FC-1", "", "Test", "09123", "15/08/2002", "FC")));
+        assertThrows(SmartCardService.CardException.class, () -> card.savePersonalInfo(
+                new CardModels.MemberInfo("FC-1", "", "Test", "0123456789", "15/08/2002", "FC")));
+        assertThrows(SmartCardService.CardException.class, () -> card.savePersonalInfo(
+                new CardModels.MemberInfo("FC-1", "", "Test", "091234567a", "15/08/2002", "FC")));
+
+        // Ngay sinh khong hop le (sai dinh dang, ngay khong ton tai 31/02, 29/02 nam khong nhuan, tuong lai)
+        assertThrows(SmartCardService.CardException.class, () -> card.savePersonalInfo(
+                new CardModels.MemberInfo("FC-1", "", "Test", "0912345678", "2002-08-15", "FC")));
+        assertThrows(SmartCardService.CardException.class, () -> card.savePersonalInfo(
+                new CardModels.MemberInfo("FC-1", "", "Test", "0912345678", "31/02/2002", "FC")));
+        assertThrows(SmartCardService.CardException.class, () -> card.savePersonalInfo(
+                new CardModels.MemberInfo("FC-1", "", "Test", "0912345678", "29/02/2001", "FC")));
+        assertThrows(SmartCardService.CardException.class, () -> card.savePersonalInfo(
+                new CardModels.MemberInfo("FC-1", "", "Test", "0912345678", "01/01/2099", "FC")));
+
+        // Hop le (nam nhuan 29/02/2000 va +84)
+        card.savePersonalInfo(new CardModels.MemberInfo("FC-1", "", "Test", "+84912345678", "29/02/2000", "FC"));
+        assertEquals("+84912345678", card.readPersonalInfo().phoneNumber);
+        assertEquals("29/02/2000", card.readPersonalInfo().dateOfBirth);
+    }
+
+    @Test
     void testTopUpPayLoyaltyRedeemAndHistory() throws Exception {
         card.verifyPin("123456");
         card.topUp(1_000_000);
@@ -201,6 +229,59 @@ public class FootballMemberAppletTest {
             assertTrue(session2.isPinVerifiedSession());
         } finally {
             Files.deleteIfExists(tempFile);
+        }
+    }
+
+    @Test
+    void testAdminBatchIssueLockUnlockAndSwitchCard() throws Exception {
+        Path tempDir = Files.createTempDirectory("footballcard-admin-test-");
+        try {
+            // 1. Cap the hang loat cho 3 nguoi dung voi PIN & so du khoi tao rieng
+            Path f1 = SmartCardService.getCardFilePath(tempDir, "FC-2026-0001");
+            Path f2 = SmartCardService.getCardFilePath(tempDir, "FC-2026-0002");
+            Path f3 = SmartCardService.getCardFilePath(tempDir, "FC-2026-0003");
+
+            SmartCardService.IssuedCardResult r1 = SmartCardService.issueCardForUser(
+                    new CardModels.MemberInfo("FC-2026-0001", "u1", "User One", "0912345601", "01/01/2000", "FC 1"),
+                    "111111", 100_000, f1);
+            SmartCardService.IssuedCardResult r2 = SmartCardService.issueCardForUser(
+                    new CardModels.MemberInfo("FC-2026-0002", "u2", "User Two", "0912345602", "02/02/2000", "FC 2"),
+                    "111111", 250_000, f2);
+            SmartCardService.IssuedCardResult r3 = SmartCardService.issueCardForUser(
+                    new CardModels.MemberInfo("FC-2026-0003", "u3", "User Three", "0912345603", "03/03/2000", "FC 3"),
+                    "111111", 500_000, f3);
+
+            assertTrue(Files.isRegularFile(f1));
+            assertTrue(Files.isRegularFile(f2));
+            assertTrue(Files.isRegularFile(f3));
+            assertNotEquals(r1.rsaPublicKeyBase64, r2.rsaPublicKeyBase64);
+            assertEquals(250_000, r2.summary.balance);
+
+            // 2. Admin khoa the #2 -> trang thai locked = true
+            assertTrue(SmartCardService.lockCardFileOnDisk(f2));
+            assertTrue(SmartCardService.readSummaryFromDisk(f2).locked);
+
+            // 3. Admin mo khoa the #2 bang PUK mac dinh va dat PIN moi 222222
+            assertTrue(SmartCardService.unlockCardFileOnDisk(f2, "88888888", "222222"));
+            assertFalse(SmartCardService.readSummaryFromDisk(f2).locked);
+
+            // 4. Nap the #2 va the #3 vao dau doc POS bang switchCardFile
+            SmartCardService pos = new SmartCardService();
+            pos.switchCardFile(f2);
+            pos.verifyPin("222222");
+            assertEquals("User Two", pos.readPersonalInfo().fullName);
+            assertEquals(250_000, pos.getSummary().balance);
+
+            pos.switchCardFile(f3);
+            assertFalse(pos.isPinVerifiedSession());
+            pos.verifyPin("111111");
+            assertEquals("User Three", pos.readPersonalInfo().fullName);
+            assertEquals(500_000, pos.getSummary().balance);
+        } finally {
+            try (var s = Files.list(tempDir)) {
+                for (Path p : s.toList()) Files.deleteIfExists(p);
+            }
+            Files.deleteIfExists(tempDir);
         }
     }
 }

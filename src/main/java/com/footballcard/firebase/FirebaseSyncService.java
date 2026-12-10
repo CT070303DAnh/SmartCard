@@ -147,6 +147,78 @@ public class FirebaseSyncService {
         db.collection("users").document(uid).set(updates, SetOptions.merge()).get();
     }
 
+    /**
+     * Tai toan bo danh sach nguoi dung tu collection "users" cho man hinh Quan tri Admin.
+     * Neu dang o che do Offline Demo, tra ve danh sach mau de thu nghiem cap the hang loat.
+     */
+    public List<CardModels.AdminUserCardRow> fetchAllUsersForAdmin() throws Exception {
+        List<CardModels.AdminUserCardRow> rows = new ArrayList<>();
+        if (isConnected()) {
+            List<QueryDocumentSnapshot> docs = db.collection("users").get().get().getDocuments();
+            for (QueryDocumentSnapshot d : docs) {
+                CardModels.AdminUserCardRow row = new CardModels.AdminUserCardRow();
+                row.uid = d.getId();
+                row.displayName = safeString(d.getString("displayName"), safeString(d.getString("fullName"), "Chưa đặt tên"));
+                row.email = safeString(d.getString("email"), "");
+                row.phoneNumber = safeString(d.getString("phoneNumber"), "");
+                row.dateOfBirth = safeString(d.getString("dateOfBirth"), "");
+                row.cardId = safeString(d.getString("cardId"), "");
+
+                String status = d.getString("cardStatus");
+                if (row.cardId.isEmpty()) {
+                    row.cardStatus = "unissued";
+                } else {
+                    row.cardStatus = (status == null || status.isEmpty()) ? "active" : status;
+                }
+
+                Double bal = d.getDouble("cardBalance");
+                row.balance = bal != null ? (int) Math.round(bal) : 0;
+                Long pts = d.getLong("loyaltyPoints");
+                row.loyaltyPoints = pts != null ? pts.intValue() : 0;
+                row.memberTier = safeString(d.getString("memberTier"), "bronze");
+                rows.add(row);
+            }
+            return rows;
+        }
+
+        // Che do Offline Demo: cung cap danh sach mau de demo cap the hang loat / khoa / mo khoa
+        rows.add(demoUser("demo_uid_01", "Nguyễn Văn An", "an.nguyen@demo.vn", "0912345601", "15/08/2000"));
+        rows.add(demoUser("demo_uid_02", "Trần Minh Bảo", "bao.tran@demo.vn", "0912345602", "20/03/1999"));
+        rows.add(demoUser("demo_uid_03", "Lê Hoàng Cường", "cuong.le@demo.vn", "0912345603", "11/11/2001"));
+        rows.add(demoUser("demo_uid_04", "Phạm Quốc Dũng", "dung.pham@demo.vn", "0912345604", "05/06/1998"));
+        rows.add(demoUser("demo_uid_05", "Hoàng Tuấn Em", "em.hoang@demo.vn", "0912345605", "22/09/2002"));
+        return rows;
+    }
+
+    /**
+     * Cap nhat trang thai the ("active" / "locked") cua nguoi dung tren Firestore.
+     */
+    public void updateUserCardStatus(String uid, String cardStatus) throws Exception {
+        if (!isConnected() || uid == null || uid.isEmpty()) {
+            return;
+        }
+        Map<String, Object> updates = new HashMap<>();
+        updates.put("cardStatus", cardStatus);
+        updates.put("updatedAt", FieldValue.serverTimestamp());
+        db.collection("users").document(uid).set(updates, SetOptions.merge()).get();
+    }
+
+    private static CardModels.AdminUserCardRow demoUser(String uid, String name, String email, String phone, String dob) {
+        CardModels.AdminUserCardRow r = new CardModels.AdminUserCardRow();
+        r.uid = uid;
+        r.displayName = name;
+        r.email = email;
+        r.phoneNumber = phone;
+        r.dateOfBirth = dob;
+        r.cardId = "";
+        r.cardStatus = "unissued";
+        return r;
+    }
+
+    private static String safeString(String v, String fallback) {
+        return (v == null || v.trim().isEmpty()) ? fallback : v.trim();
+    }
+
     // =========================================================================
     // 2. LAY DON DAT SAN (COLLECTION "bookings") & CHECK-IN THANH TOAN
     // =========================================================================

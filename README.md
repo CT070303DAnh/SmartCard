@@ -15,10 +15,119 @@ Phần mềm thẻ thành viên sân bóng chạy mô phỏng thẻ thông minh 
    - Lưu vòng đệm (Ring Buffer) **5 giao dịch gần nhất** ngay trong EEPROM thẻ.
 4. **Chữ ký số RSA-1024 chống giả mạo thẻ**:
    - Sinh cặp khóa RSA-1024 ngay trên thẻ, ký Challenge-Response và ký giao dịch thanh toán.
-5. **Đồng bộ Realtime với `FootballBookingAndroid` (Cloud Firestore)**:
-   - Tìm user từ collection `users`, đồng bộ `cardId`, `cardBalance`, `loyaltyPoints`, `memberTier`, `cardStatus`, `cardPublicKey`.
+5. **Lưu trữ EEPROM bền vững (`data/virtual_card.eeprom`)**:
+   - Tự động lưu trạng thái EEPROM thẻ ảo (PIN/PUK mới, khóa AES + bản mã, số dư, điểm, lịch sử 5 giao dịch, cặp khóa RSA) xuống ổ cứng và tự nạp lại khi rút thẻ hoặc khởi động lại ứng dụng.
+6. **Đồng bộ Realtime với `FootballBookingAndroid` (Cloud Firestore)**:
+   - Tìm user từ collection `users`, đồng bộ `cardId`, `cardBalance`, `loyaltyPoints`, `totalSpent`, `memberTier`, `cardStatus`, `cardPublicKey`.
    - Kéo danh sách đơn đặt sân (`bookings`) chưa thanh toán → Quẹt thẻ Check-in & cập nhật `paymentStatus = "paid"`, `matchStatus = "playing"`.
-   - Đọc dịch vụ từ `services` và ghi lịch sử giao dịch vào `card_transactions`.
+   - Đọc dịch vụ từ `services`, quà tặng từ `rewards` và ghi lịch sử giao dịch vào `card_transactions`.
+
+---
+
+## 🗄️ Cơ sở dữ liệu của dự án
+
+Hệ thống sử dụng mô hình **2 tầng lưu trữ**: bộ nhớ **EEPROM nội bộ trên Thẻ thông minh** (lưu bền vững qua file `data/virtual_card.eeprom`) và **Cloud Firestore (Firebase)** dùng chung với ứng dụng Android.
+
+### 1. Cơ sở dữ liệu trên Thẻ thông minh (EEPROM Java Card)
+Lưu trữ trực tiếp trong `FootballMemberApplet` và đóng gói nhị phân (header `FBC1`) tại `data/virtual_card.eeprom`:
+
+| Nhóm dữ liệu | Trường trong Applet | Kiểu / Kích thước | Quyền truy cập & Ghi chú |
+| :--- | :--- | :--- | :--- |
+| **Xác thực & Khóa** | `pin` (`OwnerPIN`) | 4–8 bytes (mặc định `123456`) | Tối đa 3 lần sai, **không bao giờ đồng bộ lên Firebase** |
+| | `puk` (`OwnerPIN`) | 4–8 bytes (mặc định `88888888`) | Tối đa 5 lần sai, dùng mở khóa & đặt lại PIN |
+| | `cardLocked` | `boolean` (1 byte) | Tự động `true` khi sai PIN 3 lần hoặc khóa khẩn cấp |
+| **Định danh & AES** | `cardId`, `cardIdLen` | `byte[32]`, `short` | Công khai (`INS_GET_CARD_ID`) để POS tra cứu nhanh |
+| | `aesKey`, `aesIv` | 16 bytes + 16 bytes | Sinh ngẫu nhiên ngay trên thẻ, **chỉ lưu nội bộ thẻ** |
+| | `encryptedPersonalInfo` | `byte[224]` + `plainInfoLen` | Bản mã AES-128-CBC của chuỗi `cardId\|firebaseUid\|fullName\|phoneNumber\|dateOfBirth\|teamName` (đọc giải mã cần PIN) |
+| **Tài chính & Hạng** | `balance` | `int` (4 bytes, VND) | Số dư hiện tại trong thẻ |
+| | `loyaltyPoints` | `int` (4 bytes) | Điểm tích lũy (1 điểm / 10.000 VND × hệ số hạng) |
+| | `totalSpent` | `int` (4 bytes, VND) | Tổng chi tiêu để tự tính hạng: Đồng (`<2M`), Bạc (`>=2M`), Vàng (`>=5M`), VIP (`>=10M`) |
+| **Lịch sử trên thẻ** | `txHistoryBuffer` | `byte[65]` (`5 × 13 bytes`) | Ring Buffer 5 giao dịch gần nhất (`txCount`, `txHeadIndex`). Mỗi bản ghi: `1B type` + `4B amount` + `4B pointsDelta` + `4B timestampSec` |
+| **Chữ ký số RSA** | `rsaPublicKey` | RSA-1024 (Modulus 128B + Exponent) | Cho phép xuất (`INS_GET_PUBLIC_KEY`) & đồng bộ lên Firestore |
+| | `rsaPrivateKey` | RSA-1024 (Private Exponent 128B) | **Bí mật tuyệt đối trong chip**, chỉ dùng ký nội bộ (`INS_SIGN_CHALLENGE`) |
+
+---
+
+### 2. Cơ sở dữ liệu Cloud Firestore (Firebase)
+
+#### Collection `users/{uid}`
+Lưu thông tin tài khoản người dùng (tạo từ App Android) và các trường trạng thái thẻ do POS đồng bộ:
+
+| Trường | Kiểu dữ liệu | Nguồn ghi | Mô tả |
+| :--- | :--- | :--- | :--- |
+| `uid` | `string` | Android | Document ID / Firebase Auth UID |
+| `email` | `string` | Android | Email đăng nhập (POS dùng để tìm user) |
+| `displayName` | `string` | Android | Họ tên hiển thị |
+| `phoneNumber` | `string` | Android | Số điện thoại (POS dùng để tìm user) |
+| `role` | `string` | Android / Admin | `customer`, `owner`, `owner_pending`, `admin` |
+| `status` | `string` | Android / Admin | `active`, `blocked` |
+| `cardId` | `string` | **SmartCard POS** | Mã thẻ thành viên gắn với tài khoản (VD: `FC-2026-0001`) |
+| `cardBalance` | `number` | **SmartCard POS** | Số dư thẻ (VND) |
+| `loyaltyPoints` | `number` | **SmartCard POS** | Điểm tích lũy hiện tại |
+| `totalSpent` | `number` | **SmartCard POS** | Tổng chi tiêu tích lũy (VND) |
+| `memberTier` | `string` | **SmartCard POS** | Hạng thành viên: `bronze`, `silver`, `gold`, `vip` |
+| `cardStatus` | `string` | **POS & Android** | `active`, `locked` (POS khóa), `lost` (user báo mất trên Android) |
+| `cardPublicKey` | `string` | **SmartCard POS** | RSA-1024 Public Key dạng Base64 X.509 để xác minh chữ ký |
+| `updatedAt` | `timestamp` | POS & Android | Thời điểm cập nhật gần nhất |
+
+#### Collection `bookings/{bookingId}`
+Đơn đặt sân do khách tạo trên App Android; POS đọc các đơn chưa thanh toán để quẹt thẻ Check-in:
+
+| Trường | Kiểu dữ liệu | Mô tả |
+| :--- | :--- | :--- |
+| `bookingId` | `string` | Mã đơn đặt sân (Document ID) |
+| `customerId` | `string` | UID khách hàng (`users/{uid}`) |
+| `customerName` | `string` | Tên khách đặt sân |
+| `pitchName` | `string` | Tên sân bóng |
+| `bookingDate` | `string` | Ngày đặt (`YYYY-MM-DD`) |
+| `startTime`, `endTime` | `string` | Khung giờ đá (`HH:mm`) |
+| `totalAmount` | `number` | Tổng tiền thanh toán (VND) |
+| `paymentStatus` | `string` | `unpaid` → POS cập nhật thành `paid` sau khi quẹt thẻ |
+| `paymentMethod` | `string` | POS cập nhật thành `member_card` |
+| `bookingStatus` | `string` | `pending` / `approved` / `cancelled` / `rejected` (POS cập nhật `approved`) |
+| `matchStatus` | `string` | `upcoming` → POS cập nhật thành `playing` khi check-in |
+| `cardId` | `string` | Mã thẻ đã thanh toán đơn |
+| `cardSignature` | `string` | Chữ ký số RSA (Base64) của thẻ ký lên giao dịch |
+| `updatedAt` | `timestamp` | Thời điểm cập nhật |
+
+#### Collection `card_transactions/{txId}`
+Lịch sử toàn bộ giao dịch thẻ thành viên được POS ghi nhận:
+
+| Trường | Kiểu dữ liệu | Mô tả |
+| :--- | :--- | :--- |
+| `txId` | `string` | Mã giao dịch (Document ID tự sinh) |
+| `userId` | `string` | UID chủ thẻ (`users/{uid}`) |
+| `cardId` | `string` | Mã thẻ thực hiện giao dịch |
+| `type` | `string` | `topup` (nạp tiền), `pay_service` (mua dịch vụ), `pay_booking` (trả tiền sân), `redeem_reward` (đổi quà) |
+| `amount` | `number` | Số tiền giao dịch (VND, bằng `0` nếu đổi quà) |
+| `pointsDelta` | `number` | Điểm cộng (`+`) hoặc trừ (`-`) |
+| `description` | `string` | Mô tả chi tiết giao dịch |
+| `bookingId` | `string` | Mã đơn đặt sân liên kết (nếu `type == pay_booking`) |
+| `rsaSignature` | `string` | Chữ ký số RSA (Base64) cho các giao dịch thanh toán |
+| `createdAt` | `timestamp` | Thời điểm phát sinh giao dịch |
+
+#### Collection `services/{serviceId}`
+Danh mục dịch vụ sân bóng (POS đọc để bán dịch vụ; nếu Offline sẽ dùng danh sách mặc định):
+
+| Trường | Kiểu dữ liệu | Mô tả |
+| :--- | :--- | :--- |
+| `name` | `string` | Tên dịch vụ (VD: Nước uống, Thuê bóng, Thuê giày...) |
+| `price` | `number` | Đơn giá (VND) |
+| `unit` | `string` | Đơn vị tính (`bình`, `bộ`, `quả`, `đôi`, `trận`, `lượt`) |
+| `isActive` | `boolean` | Trạng thái đang kinh doanh (`true` / `false`) |
+
+#### Collection `rewards/{rewardId}`
+Danh mục quà tặng đổi điểm thành viên (POS đọc ở Tab 4; nếu Offline sẽ dùng danh sách mặc định):
+
+| Trường | Kiểu dữ liệu | Mô tả |
+| :--- | :--- | :--- |
+| `name` | `string` | Tên phần quà |
+| `pointsCost` | `number` | Số điểm cần để đổi |
+| `description` | `string` | Mô tả điều kiện nhận quà |
+
+> **Ghi chú:** Cùng Firebase project với App Android còn có các collection phục vụ ứng dụng đặt sân như `pitches` (cùng subcollection `timeSlots`, `availability`), `reviews`, `employees`, `fcm_queue`. Phía **SmartCard POS** chỉ tương tác trực tiếp với 5 collection ở trên (`users`, `bookings`, `card_transactions`, `services`, `rewards`).
+
+---
 
 ## 🚀 Cách mở và chạy trên NetBeans
 1. Mở **Apache NetBeans** → `File` → `Open Project...` → chọn thư mục **`D:\SmartCard`**.

@@ -40,6 +40,20 @@
             <version>2.0.16</version>
         </dependency>
 
+        <!-- FlatLaf Look & Feel hien dai cho Java Swing -->
+        <dependency>
+            <groupId>com.formdev</groupId>
+            <artifactId>flatlaf</artifactId>
+            <version>3.5.4</version>
+        </dependency>
+
+        <!-- MigLayout cho giao dien Swing gon gang, responsive -->
+        <dependency>
+            <groupId>com.miglayout</groupId>
+            <artifactId>miglayout-swing</artifactId>
+            <version>11.4.2</version>
+        </dependency>
+
         <!-- JUnit 5 cho unit test Applet -->
         <dependency>
             <groupId>org.junit.jupiter</groupId>
