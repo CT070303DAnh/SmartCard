@@ -5,6 +5,7 @@ import com.formdev.flatlaf.FlatClientProperties;
 import com.formdev.flatlaf.FlatLightLaf;
 import net.miginfocom.swing.MigLayout;
 
+import javax.imageio.ImageIO;
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
 import javax.swing.table.DefaultTableCellRenderer;
@@ -16,6 +17,8 @@ import java.awt.geom.Line2D;
 import java.awt.geom.Path2D;
 import java.awt.geom.Rectangle2D;
 import java.awt.geom.RoundRectangle2D;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
 
 /**
  * He thong Design System cho Football Member SmartCard POS.
@@ -557,11 +560,93 @@ public final class UiTheme {
     }
 
     // =========================================================================
+    // AVATAR PREVIEW COMPONENT (Circular or Rounded Square with User Placeholder)
+    // =========================================================================
+
+    public static class AvatarView extends JComponent {
+        private final int size;
+        private final int radius; // <= 0 => circle
+        private final Color bgColor;
+        private final Color borderColor;
+        private final Color placeholderColor;
+        private BufferedImage image;
+
+        public AvatarView(int size, int radius, Color bgColor, Color borderColor, Color placeholderColor) {
+            this.size = size;
+            this.radius = radius;
+            this.bgColor = bgColor;
+            this.borderColor = borderColor;
+            this.placeholderColor = placeholderColor;
+            Dimension d = new Dimension(size, size);
+            setPreferredSize(d);
+            setMinimumSize(d);
+            setMaximumSize(d);
+            setOpaque(false);
+        }
+
+        public void setAvatarBytes(byte[] jpegBytes) {
+            if (jpegBytes == null || jpegBytes.length == 0) {
+                this.image = null;
+            } else {
+                try {
+                    this.image = ImageIO.read(new ByteArrayInputStream(jpegBytes));
+                } catch (Exception ignored) {
+                    this.image = null;
+                }
+            }
+            repaint();
+        }
+
+        public void clearAvatar() {
+            this.image = null;
+            repaint();
+        }
+
+        public boolean hasImage() {
+            return this.image != null;
+        }
+
+        @Override
+        protected void paintComponent(Graphics g) {
+            Graphics2D g2 = (Graphics2D) g.create();
+            g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+
+            int w = getWidth();
+            int h = getHeight();
+            Shape shape = (radius <= 0)
+                    ? new Ellipse2D.Double(1, 1, w - 2.0, h - 2.0)
+                    : new RoundRectangle2D.Double(1, 1, w - 2.0, h - 2.0, radius, radius);
+
+            g2.setColor(bgColor);
+            g2.fill(shape);
+
+            if (image != null) {
+                Shape oldClip = g2.getClip();
+                g2.setClip(shape);
+                g2.drawImage(image, 1, 1, w - 2, h - 2, null);
+                g2.setClip(oldClip);
+            } else {
+                int iconSize = Math.max(18, Math.round(size * 0.44f));
+                VectorIcon placeholder = new VectorIcon(IconType.USER, iconSize, placeholderColor);
+                placeholder.paintIcon(this, g2, (w - iconSize) / 2, (h - iconSize) / 2);
+            }
+
+            if (borderColor != null) {
+                g2.setColor(borderColor);
+                g2.setStroke(new BasicStroke(1.5f));
+                g2.draw(shape);
+            }
+            g2.dispose();
+        }
+    }
+
+    // =========================================================================
     // CRISP GRAPHICS2D VECTOR ICONS (Zero emojis, consistent 15-16px sizing)
     // =========================================================================
 
     public enum IconType {
-        CARD, KEY, EJECT, CLOUD, REFRESH, USER, USERS, WALLET, CALENDAR, GIFT, SHIELD, LOCK, UNLOCK, SEARCH, TERMINAL, SAVE, DOWNLOAD, PLUS
+        CARD, KEY, EJECT, CLOUD, REFRESH, USER, USERS, WALLET, CALENDAR, GIFT, SHIELD, LOCK, UNLOCK, SEARCH, TERMINAL, SAVE, DOWNLOAD, PLUS, IMAGE
     }
 
     public static class VectorIcon implements Icon {
@@ -669,6 +754,17 @@ public final class UiTheme {
                 case PLUS:
                     g2.draw(new Line2D.Double(8, 3, 8, 13));
                     g2.draw(new Line2D.Double(3, 8, 13, 8));
+                    break;
+                case IMAGE:
+                    g2.draw(new RoundRectangle2D.Double(1.8, 2.5, 12.4, 11, 2, 2));
+                    g2.draw(new Ellipse2D.Double(4.5, 5, 2.2, 2.2));
+                    Path2D mt = new Path2D.Double();
+                    mt.moveTo(2.5, 12);
+                    mt.lineTo(6.2, 8.5);
+                    mt.lineTo(9, 11);
+                    mt.lineTo(11.3, 8.8);
+                    mt.lineTo(13.8, 12);
+                    g2.draw(mt);
                     break;
                 case SEARCH:
                     g2.draw(new Ellipse2D.Double(2.5, 2.5, 8.5, 8.5));

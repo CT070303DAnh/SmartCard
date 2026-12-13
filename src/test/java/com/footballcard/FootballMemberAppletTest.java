@@ -6,6 +6,9 @@ import com.footballcard.card.SmartCardService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.awt.Color;
+import java.awt.Graphics2D;
+import java.awt.image.BufferedImage;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -340,6 +343,53 @@ public class FootballMemberAppletTest {
                 for (Path p : s.toList()) Files.deleteIfExists(p);
             }
             Files.deleteIfExists(tempDir);
+        }
+    }
+
+    @Test
+    void testAvatarCompressionChunkingEncryptionAndPersistence() throws Exception {
+        // 1. Tao anh mau 300x200 va nen ve <= 6128 bytes
+        BufferedImage sample = new BufferedImage(300, 200, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g2 = sample.createGraphics();
+        g2.setColor(new Color(0x1E3A8A));
+        g2.fillRect(0, 0, 300, 200);
+        g2.setColor(new Color(0xF59E0B));
+        g2.fillOval(75, 25, 150, 150);
+        g2.dispose();
+
+        byte[] compressed = SmartCardService.compressAvatar(sample);
+        assertTrue(compressed.length > 100);
+        assertTrue(compressed.length <= CardConstants.MAX_AVATAR_PLAIN_LEN);
+
+        // 2. Chua xac thuc PIN -> khong cho ghi/doc anh
+        assertThrows(SmartCardService.CardException.class, () -> card.saveAvatar(compressed));
+        assertThrows(SmartCardService.CardException.class, () -> card.readAvatar());
+
+        // 3. Ghi anh qua nhieu goi APDU, luu xuong file .eeprom (FBC2) va khoi dong lai
+        Path tempFile = Files.createTempFile("footballcard-avatar-", ".eeprom");
+        Files.deleteIfExists(tempFile);
+        try {
+            SmartCardService s1 = new SmartCardService();
+            s1.setStoragePath(tempFile);
+            s1.insertNewSimulatedCard();
+            s1.verifyPin("123456");
+            s1.saveAvatar(compressed);
+            assertArrayEquals(compressed, s1.readAvatar());
+            s1.ejectCard();
+
+            // Mo lai o phien moi -> bat buoc nhap PIN, sau do doc khop 100% tung byte anh
+            SmartCardService s2 = new SmartCardService();
+            s2.setStoragePath(tempFile);
+            assertFalse(s2.insertOrReinsertCard());
+            assertThrows(SmartCardService.CardException.class, () -> s2.readAvatar());
+            s2.verifyPin("123456");
+            assertArrayEquals(compressed, s2.readAvatar());
+
+            // Xoa anh tren the
+            s2.saveAvatar(null);
+            assertEquals(0, s2.readAvatar().length);
+        } finally {
+            Files.deleteIfExists(tempFile);
         }
     }
 }

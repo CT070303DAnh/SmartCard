@@ -29,6 +29,13 @@ public final class CardConstants {
     public static final byte INS_GET_ENCRYPTED_DUMP = (byte) 0x22; // Xem ban ma AES trong EEPROM
     public static final byte INS_SET_CARD_ID        = (byte) 0x23;
     public static final byte INS_GET_CARD_ID        = (byte) 0x24;
+    public static final byte INS_SET_AVATAR_CHUNK   = (byte) 0x25; // Ghi tung goi anh dai dien (P1=idx, P2=0/1 last)
+    public static final byte INS_GET_AVATAR_CHUNK   = (byte) 0x26; // Doc tung goi anh dai dien (P1=idx)
+
+    // ===== CAU HINH ANH DAI DIEN TREN EEPROM =====
+    public static final short AVATAR_CHUNK_SIZE     = 200;
+    public static final short MAX_AVATAR_PLAIN_LEN  = 6128; // < 6144 (boi so 16 cho AES)
+    public static final short MAX_AVATAR_CIPHER_LEN = 6144;
 
     // ===== INS: TAI CHINH, TICH DIEM & DOI QUA =====
     public static final byte INS_TOP_UP             = (byte) 0x30; // Nap tien (4 byte VND)

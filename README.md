@@ -1,4 +1,4 @@
-# ⚽ Football Member SmartCard (NetBeans + jCardSim + Firebase POS)
+# ⚽ Football Member SmartCard
 
 Phần mềm thẻ thành viên sân bóng chạy mô phỏng thẻ thông minh **Java Card 3.0.5 (`jCardSim 3.0.5.11`)**, đồng bộ trực tiếp Cloud Firestore với ứng dụng Android `D:\FootballBookingAndroid`.
 

@@ -7,10 +7,24 @@ import com.licel.jcardsim.smartcardio.CardSimulator;
 import com.licel.jcardsim.utils.AIDUtil;
 import javacard.framework.AID;
 import javacard.framework.Applet;
+import javax.imageio.IIOImage;
+import javax.imageio.ImageIO;
+import javax.imageio.ImageWriteParam;
+import javax.imageio.ImageWriter;
+import javax.imageio.stream.MemoryCacheImageOutputStream;
 import javax.smartcardio.CommandAPDU;
 import javax.smartcardio.ResponseAPDU;
+import java.awt.Color;
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.math.BigInteger;
+import java.net.URI;
+import java.net.URLConnection;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -25,7 +39,9 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.time.format.ResolverStyle;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
+import java.util.Iterator;
 import java.util.List;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
@@ -619,6 +635,158 @@ public class SmartCardService {
         return toHex(resp.getData());
     }
 
+    /**
+     * Luu anh dai dien chu the (JPEG <= 6128 bytes) xuong chip theo tung goi 200 bytes va ma hoa AES.
+     * Truyen null hoac mang rong de xoa anh tren the.
+     */
+    public void saveAvatar(byte[] jpegBytes) throws CardException {
+        requireCard();
+        if (jpegBytes == null || jpegBytes.length == 0) {
+            ResponseAPDU resp = send(CardConstants.INS_SET_AVATAR_CHUNK, 0x00, 0x01, null);
+            checkSW(resp, "Xoa anh dai dien that bai");
+            return;
+        }
+        if (jpegBytes.length > CardConstants.MAX_AVATAR_PLAIN_LEN) {
+            throw new CardException(
+                    "Dung lượng ảnh sau nén (" + jpegBytes.length + " bytes) vượt quá giới hạn EEPROM thẻ ("
+                            + CardConstants.MAX_AVATAR_PLAIN_LEN + " bytes)!",
+                    CardConstants.SW_DATA_TOO_LARGE & 0xFFFF);
+        }
+        int chunkSize = CardConstants.AVATAR_CHUNK_SIZE;
+        int totalChunks = (jpegBytes.length + chunkSize - 1) / chunkSize;
+        for (int i = 0; i < totalChunks; i++) {
+            int start = i * chunkSize;
+            int end = Math.min(start + chunkSize, jpegBytes.length);
+            byte[] slice = Arrays.copyOfRange(jpegBytes, start, end);
+            int flags = (i == totalChunks - 1) ? 0x01 : 0x00;
+            ResponseAPDU resp = send(CardConstants.INS_SET_AVATAR_CHUNK, i, flags, slice);
+            checkSW(resp, "Luu anh dai dien that bai (goi " + i + ")");
+        }
+    }
+
+    /**
+     * Doc va giai ma anh dai dien chu the tu EEPROM (bat buoc da xac thuc PIN).
+     * Tra ve mang rong neu the chua co anh.
+     */
+    public byte[] readAvatar() throws CardException {
+        requireCard();
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        int maxChunks = (CardConstants.MAX_AVATAR_PLAIN_LEN / CardConstants.AVATAR_CHUNK_SIZE) + 2;
+        for (int i = 0; i < maxChunks; i++) {
+            ResponseAPDU resp = send(CardConstants.INS_GET_AVATAR_CHUNK, i, 0x00, null);
+            checkSW(resp, "Doc anh dai dien that bai");
+            byte[] part = resp.getData();
+            if (part == null || part.length == 0) {
+                break;
+            }
+            out.write(part, 0, part.length);
+            if (part.length < CardConstants.AVATAR_CHUNK_SIZE) {
+                break;
+            }
+        }
+        return out.toByteArray();
+    }
+
+    /**
+     * Doc file anh (JPG/PNG), tu dong crop vuong 100x100 px va nen JPEG <= 6KB de luu vao chip the.
+     */
+    public static byte[] compressAvatarFromFile(File file) throws IOException {
+        if (file == null || !file.isFile()) {
+            throw new IOException("Không tìm thấy file ảnh đã chọn!");
+        }
+        BufferedImage img = ImageIO.read(file);
+        if (img == null) {
+            throw new IOException("Định dạng file ảnh không hợp lệ! Hãy chọn ảnh JPG hoặc PNG.");
+        }
+        return compressAvatar(img);
+    }
+
+    /**
+     * Tai anh tu URL (vi du avatarUrl tren Firestore) va nen ve <= 6KB.
+     */
+    public static byte[] compressAvatarFromUrl(String urlStr) throws IOException {
+        if (urlStr == null || urlStr.trim().isEmpty()) {
+            return new byte[0];
+        }
+        URLConnection conn = URI.create(urlStr.trim()).toURL().openConnection();
+        conn.setConnectTimeout(4000);
+        conn.setReadTimeout(4000);
+        try (InputStream in = conn.getInputStream()) {
+            BufferedImage img = ImageIO.read(in);
+            if (img == null) {
+                return new byte[0];
+            }
+            return compressAvatar(img);
+        }
+    }
+
+    /**
+     * Crop vuong trung tam, resize 100x100 px va nen JPEG vua voi bo nho EEPROM the (<= 6128 bytes).
+     */
+    public static byte[] compressAvatar(BufferedImage src) throws IOException {
+        if (src == null) {
+            throw new IOException("Ảnh đầu vào rỗng!");
+        }
+        int size = Math.min(src.getWidth(), src.getHeight());
+        int x = (src.getWidth() - size) / 2;
+        int y = (src.getHeight() - size) / 2;
+        BufferedImage cropped = src.getSubimage(x, y, size, size);
+
+        int targetDim = 100;
+        BufferedImage resized = new BufferedImage(targetDim, targetDim, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g2 = resized.createGraphics();
+        g2.setColor(Color.WHITE);
+        g2.fillRect(0, 0, targetDim, targetDim);
+        g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+        g2.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
+        g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        g2.drawImage(cropped, 0, 0, targetDim, targetDim, null);
+        g2.dispose();
+
+        float[] qualities = { 0.80f, 0.65f, 0.50f, 0.35f, 0.22f };
+        byte[] last = null;
+        for (float q : qualities) {
+            last = encodeJpeg(resized, q);
+            if (last.length <= CardConstants.MAX_AVATAR_PLAIN_LEN) {
+                return last;
+            }
+        }
+        // Fallback: giam kich thuoc xuong 72x72 neu anh qua nhieu chi tiet
+        BufferedImage smaller = new BufferedImage(72, 72, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g3 = smaller.createGraphics();
+        g3.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+        g3.drawImage(resized, 0, 0, 72, 72, null);
+        g3.dispose();
+        byte[] compact = encodeJpeg(smaller, 0.50f);
+        if (compact.length > CardConstants.MAX_AVATAR_PLAIN_LEN) {
+            throw new IOException("Ảnh quá lớn không thể nén dưới 6KB!");
+        }
+        return compact;
+    }
+
+    private static byte[] encodeJpeg(BufferedImage image, float quality) throws IOException {
+        Iterator<ImageWriter> writers = ImageIO.getImageWritersByFormatName("jpg");
+        if (!writers.hasNext()) {
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            ImageIO.write(image, "jpg", baos);
+            return baos.toByteArray();
+        }
+        ImageWriter writer = writers.next();
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        try (MemoryCacheImageOutputStream ios = new MemoryCacheImageOutputStream(baos)) {
+            writer.setOutput(ios);
+            ImageWriteParam param = writer.getDefaultWriteParam();
+            if (param.canWriteCompressed()) {
+                param.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
+                param.setCompressionQuality(quality);
+            }
+            writer.write(null, new IIOImage(image, null, null), param);
+        } finally {
+            writer.dispose();
+        }
+        return baos.toByteArray();
+    }
+
     // =========================================================================
     // 3. NAP TIEN, THANH TOAN, TICH DIEM, DOI QUA & LICH SU TREN THE
     // =========================================================================
@@ -756,7 +924,7 @@ public class SmartCardService {
         log(">> CMD : " + toHex(cmd.getBytes()));
         ResponseAPDU resp = simulator.transmitCommand(cmd);
         log("<< RESP: " + toHex(resp.getBytes()) + " [SW=" + hexSW(resp.getSW()) + "]");
-        if (isMutatingInstruction(ins)) {
+        if (isMutatingInstruction(ins) || (ins == CardConstants.INS_SET_AVATAR_CHUNK && p2 == 0x01)) {
             persistEepromIfConfigured();
         }
         return resp;

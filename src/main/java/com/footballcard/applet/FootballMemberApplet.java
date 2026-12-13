@@ -57,6 +57,13 @@ public class FootballMemberApplet extends Applet {
     private short encryptedInfoLen;
     private short plainInfoLen;
 
+    // Anh dai dien chu the (nen JPEG <= 6KB, ma hoa AES-128-CBC trong EEPROM)
+    private final byte[] encryptedAvatar;
+    private final byte[] avatarWorkBuffer;
+    private short encryptedAvatarLen;
+    private short plainAvatarLen;
+    private short stagingAvatarLen;
+
     // Tai chinh & tich diem
     private int balance;        // VND
     private int loyaltyPoints;  // Diem tich luy
@@ -109,6 +116,12 @@ public class FootballMemberApplet extends Applet {
         encryptedPersonalInfo = new byte[MAX_INFO_CIPHER_LEN];
         encryptedInfoLen = 0;
         plainInfoLen = 0;
+
+        encryptedAvatar = new byte[CardConstants.MAX_AVATAR_CIPHER_LEN];
+        avatarWorkBuffer = new byte[CardConstants.MAX_AVATAR_CIPHER_LEN];
+        encryptedAvatarLen = 0;
+        plainAvatarLen = 0;
+        stagingAvatarLen = 0;
 
         // 4. Tai chinh & Lich su
         balance = 0;
@@ -177,6 +190,12 @@ public class FootballMemberApplet extends Applet {
                 break;
             case CardConstants.INS_GET_ENCRYPTED_DUMP:
                 getEncryptedDump(apdu);
+                break;
+            case CardConstants.INS_SET_AVATAR_CHUNK:
+                setAvatarChunk(apdu);
+                break;
+            case CardConstants.INS_GET_AVATAR_CHUNK:
+                getAvatarChunk(apdu);
                 break;
 
             // --- Tai chinh, Tich diem & Doi qua ---
@@ -395,6 +414,86 @@ public class FootballMemberApplet extends Applet {
         apdu.setOutgoingAndSend((short) 0, encryptedInfoLen);
     }
 
+    /**
+     * Ghi anh dai dien chu the theo tung goi nho (P1 = chunkIndex, P2 = 0x01 neu la goi cuoi).
+     * Neu chunkIndex == 0 && len == 0 && P2 == 0x01 -> xoa anh hien tai.
+     * Khi nhan xong goi cuoi -> tu dong ma hoa AES-128-CBC luu vao EEPROM va xoa buffer tam.
+     */
+    private void setAvatarChunk(APDU apdu) {
+        checkPinValidated();
+        byte[] buf = apdu.getBuffer();
+        short chunkIdx = (short) (buf[ISO7816.OFFSET_P1] & 0xFF);
+        byte flags = buf[ISO7816.OFFSET_P2];
+        short len = apdu.setIncomingAndReceive();
+
+        if (chunkIdx == 0) {
+            stagingAvatarLen = 0;
+            Util.arrayFillNonAtomic(avatarWorkBuffer, (short) 0, (short) avatarWorkBuffer.length, (byte) 0);
+            if (len == 0 && flags == 0x01) {
+                encryptedAvatarLen = 0;
+                plainAvatarLen = 0;
+                Util.arrayFillNonAtomic(encryptedAvatar, (short) 0, (short) encryptedAvatar.length, (byte) 0);
+                return;
+            }
+        }
+
+        if (len < 0 || (short) (stagingAvatarLen + len) > CardConstants.MAX_AVATAR_PLAIN_LEN) {
+            stagingAvatarLen = 0;
+            Util.arrayFillNonAtomic(avatarWorkBuffer, (short) 0, (short) avatarWorkBuffer.length, (byte) 0);
+            ISOException.throwIt(CardConstants.SW_DATA_TOO_LARGE);
+        }
+
+        if (len > 0) {
+            Util.arrayCopyNonAtomic(buf, ISO7816.OFFSET_CDATA, avatarWorkBuffer, stagingAvatarLen, len);
+            stagingAvatarLen += len;
+        }
+
+        if (flags == 0x01) {
+            if (stagingAvatarLen == 0) {
+                encryptedAvatarLen = 0;
+                plainAvatarLen = 0;
+                Util.arrayFillNonAtomic(encryptedAvatar, (short) 0, (short) encryptedAvatar.length, (byte) 0);
+                return;
+            }
+            short paddedLen = (short) (((stagingAvatarLen + AES_BLOCK_SIZE - 1) / AES_BLOCK_SIZE) * AES_BLOCK_SIZE);
+            if (paddedLen > stagingAvatarLen) {
+                Util.arrayFillNonAtomic(avatarWorkBuffer, stagingAvatarLen, (short) (paddedLen - stagingAvatarLen), (byte) 0);
+            }
+            aesCipher.init(aesKey, Cipher.MODE_ENCRYPT, aesIv, (short) 0, AES_BLOCK_SIZE);
+            encryptedAvatarLen = aesCipher.doFinal(avatarWorkBuffer, (short) 0, paddedLen, encryptedAvatar, (short) 0);
+            plainAvatarLen = stagingAvatarLen;
+            stagingAvatarLen = 0;
+            Util.arrayFillNonAtomic(avatarWorkBuffer, (short) 0, paddedLen, (byte) 0);
+        }
+    }
+
+    /**
+     * Doc tung goi anh dai dien chu the (bat buoc da xac thuc PIN, P1 = chunkIndex).
+     */
+    private void getAvatarChunk(APDU apdu) {
+        checkPinValidated();
+        if (encryptedAvatarLen == 0 || plainAvatarLen == 0) {
+            apdu.setOutgoingAndSend((short) 0, (short) 0);
+            return;
+        }
+        byte[] buf = apdu.getBuffer();
+        short chunkIdx = (short) (buf[ISO7816.OFFSET_P1] & 0xFF);
+        short offset = (short) (chunkIdx * CardConstants.AVATAR_CHUNK_SIZE);
+        if (offset < 0 || offset >= plainAvatarLen) {
+            apdu.setOutgoingAndSend((short) 0, (short) 0);
+            return;
+        }
+
+        aesCipher.init(aesKey, Cipher.MODE_DECRYPT, aesIv, (short) 0, AES_BLOCK_SIZE);
+        aesCipher.doFinal(encryptedAvatar, (short) 0, encryptedAvatarLen, avatarWorkBuffer, (short) 0);
+
+        short remain = (short) (plainAvatarLen - offset);
+        short sendLen = remain > CardConstants.AVATAR_CHUNK_SIZE ? CardConstants.AVATAR_CHUNK_SIZE : remain;
+        Util.arrayCopyNonAtomic(avatarWorkBuffer, offset, buf, (short) 0, sendLen);
+        Util.arrayFillNonAtomic(avatarWorkBuffer, (short) 0, encryptedAvatarLen, (byte) 0);
+        apdu.setOutgoingAndSend((short) 0, sendLen);
+    }
+
     // =========================================================================
     // 3. NAP TIEN, THANH TOAN, TICH DIEM, DOI QUA & LICH SU TREN THE
     // =========================================================================
@@ -597,11 +696,12 @@ public class FootballMemberApplet extends Applet {
     private static final byte SNAPSHOT_MAGIC_0 = (byte) 'F';
     private static final byte SNAPSHOT_MAGIC_1 = (byte) 'B';
     private static final byte SNAPSHOT_MAGIC_2 = (byte) 'C';
-    private static final byte SNAPSHOT_MAGIC_3 = (byte) '1';
+    private static final byte SNAPSHOT_VER_1   = (byte) '1';
+    private static final byte SNAPSHOT_VER_2   = (byte) '2';
 
     /**
      * Xuat toan bo trang thai EEPROM cua the ao (PIN, PUK, cardId, AES key/IV/ciphertext,
-     * so du, diem, tong chi tieu, lich su 5 giao dich, cap khoa RSA-1024) ra mang byte.
+     * so du, diem, tong chi tieu, lich su 5 giao dich, cap khoa RSA-1024, anh dai dien ma hoa) ra mang byte.
      * Ham nay khong the goi qua APDU, chi dung boi tang luu tru jCardSim.
      */
     public byte[] exportEepromSnapshot() {
@@ -616,7 +716,7 @@ public class FootballMemberApplet extends Applet {
         short rsaPrivExpLen = rsaPrivateKey.getExponent(rsaPrivExp, (short) 0);
 
         short totalLen = (short) (
-                4                           // magic
+                4                           // magic (FBC2)
                 + 1 + pinLen + 1            // pinLen + pinValue + pinTries
                 + 1 + pukLen + 1            // pukLen + pukValue + pukTries
                 + 1                         // cardLocked
@@ -629,6 +729,7 @@ public class FootballMemberApplet extends Applet {
                 + 2 + rsaModLen
                 + 2 + rsaPubExpLen
                 + 2 + rsaPrivExpLen
+                + 2 + 2 + encryptedAvatarLen // plainAvatarLen + encryptedAvatarLen + encryptedAvatar
         );
 
         byte[] out = new byte[totalLen];
@@ -637,7 +738,7 @@ public class FootballMemberApplet extends Applet {
         out[pos++] = SNAPSHOT_MAGIC_0;
         out[pos++] = SNAPSHOT_MAGIC_1;
         out[pos++] = SNAPSHOT_MAGIC_2;
-        out[pos++] = SNAPSHOT_MAGIC_3;
+        out[pos++] = SNAPSHOT_VER_2;
 
         out[pos++] = pinLen;
         Util.arrayCopyNonAtomic(pinValue, (short) 0, out, pos, pinLen);
@@ -693,6 +794,16 @@ public class FootballMemberApplet extends Applet {
         Util.setShort(out, pos, rsaPrivExpLen);
         pos += 2;
         Util.arrayCopyNonAtomic(rsaPrivExp, (short) 0, out, pos, rsaPrivExpLen);
+        pos += rsaPrivExpLen;
+
+        // 9. Anh dai dien da ma hoa AES
+        Util.setShort(out, pos, plainAvatarLen);
+        pos += 2;
+        Util.setShort(out, pos, encryptedAvatarLen);
+        pos += 2;
+        if (encryptedAvatarLen > 0) {
+            Util.arrayCopyNonAtomic(encryptedAvatar, (short) 0, out, pos, encryptedAvatarLen);
+        }
 
         // Xoa key tam trong RAM
         Util.arrayFillNonAtomic(aesRaw, (short) 0, AES_BLOCK_SIZE, (byte) 0);
@@ -701,7 +812,7 @@ public class FootballMemberApplet extends Applet {
     }
 
     /**
-     * Khoi phuc toan bo trang thai EEPROM tu mang byte da luu.
+     * Khoi phuc toan bo trang thai EEPROM tu mang byte da luu (ho tro ca FBC1 cu va FBC2 co anh).
      * Luon reset phien xac thuc PIN (yeu cau nhap PIN khi su dung).
      */
     public void importEepromSnapshot(byte[] data) {
@@ -709,9 +820,10 @@ public class FootballMemberApplet extends Applet {
                 || data[0] != SNAPSHOT_MAGIC_0
                 || data[1] != SNAPSHOT_MAGIC_1
                 || data[2] != SNAPSHOT_MAGIC_2
-                || data[3] != SNAPSHOT_MAGIC_3) {
+                || (data[3] != SNAPSHOT_VER_1 && data[3] != SNAPSHOT_VER_2)) {
             ISOException.throwIt(ISO7816.SW_DATA_INVALID);
         }
+        byte version = data[3];
 
         short pos = 4;
 
@@ -816,6 +928,27 @@ public class FootballMemberApplet extends Applet {
         short rsaPrivExpLen = Util.getShort(data, pos);
         pos += 2;
         rsaPrivateKey.setExponent(data, pos, rsaPrivExpLen);
+        pos += rsaPrivExpLen;
+
+        // 9. Anh dai dien da ma hoa (chi co o phien ban FBC2)
+        Util.arrayFillNonAtomic(encryptedAvatar, (short) 0, (short) encryptedAvatar.length, (byte) 0);
+        encryptedAvatarLen = 0;
+        plainAvatarLen = 0;
+        stagingAvatarLen = 0;
+        if (version == SNAPSHOT_VER_2 && (short) (pos + 4) <= data.length) {
+            plainAvatarLen = Util.getShort(data, pos);
+            pos += 2;
+            short savedAvEncLen = Util.getShort(data, pos);
+            pos += 2;
+            if (savedAvEncLen < 0 || savedAvEncLen > CardConstants.MAX_AVATAR_CIPHER_LEN
+                    || (short) (pos + savedAvEncLen) > data.length) {
+                ISOException.throwIt(ISO7816.SW_DATA_INVALID);
+            }
+            if (savedAvEncLen > 0) {
+                Util.arrayCopyNonAtomic(data, pos, encryptedAvatar, (short) 0, savedAvEncLen);
+                encryptedAvatarLen = savedAvEncLen;
+            }
+        }
     }
 
     /**
