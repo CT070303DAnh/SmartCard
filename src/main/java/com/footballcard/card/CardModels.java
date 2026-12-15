@@ -178,6 +178,8 @@ public final class CardModels {
         public String email;
         public String phoneNumber;
         public String dateOfBirth;
+        public String teamName;
+        public String avatarUrl;
         public String cardId;
         public String cardStatus; // "unissued", "active", "locked", "lost"
         public int balance;

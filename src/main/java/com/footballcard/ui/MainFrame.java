@@ -16,6 +16,8 @@ import javax.swing.filechooser.FileNameExtensionFilter;
 import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.DefaultTableModel;
 import java.awt.*;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
 import java.io.BufferedWriter;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
@@ -65,9 +67,23 @@ public class MainFrame extends JFrame {
     private JLabel lblTierNextHint;
 
     // Tab 1: Thông tin chủ thẻ & Ảnh đại diện
+    private static final String MEMBER_STATE_LOCKED = "LOCKED";
+    private static final String MEMBER_STATE_VIEW = "VIEW";
+    private static final String MEMBER_STATE_EDIT = "EDIT";
+    private UiTheme.RoundedPanel memberSearchCard;
     private JTextField txtSearchFirebaseUser;
     private CardLayout memberProfileCardLayout;
     private JPanel memberProfileContainer;
+    private JLabel lblLockedTitle;
+    private JLabel lblLockedSub;
+    private JButton btnLockedAction;
+    private boolean memberTableLoaded = false;
+    private JLabel lblViewTableStatus;
+    private JButton btnEditView;
+    private UiTheme.AvatarView viewAvatarView;
+    private JLabel lblViewAvatarInfo;
+    private DefaultTableModel memberInfoTableModel;
+    private JTable tblMemberInfo;
     private UiTheme.AvatarView profileAvatarView;
     private JLabel lblAvatarInfo;
     private byte[] pendingAvatarBytes;
@@ -331,10 +347,10 @@ public class MainFrame extends JFrame {
     // =========================================================================
 
     private JPanel buildTabPersonalInfo() {
-        JPanel root = new JPanel(new MigLayout("fill, insets 14, gapy 14", "[grow, fill]", "[][grow, fill]"));
+        JPanel root = new JPanel(new MigLayout("fill, insets 14, gapy 14, hidemode 3", "[grow, fill]", "[][grow, fill]"));
         root.setBackground(UiTheme.BG_CANVAS);
 
-        // Card 1: Tìm tài khoản khách hàng
+        // Card 1: Tra cứu khách hàng (CHỈ HIỂN THỊ KHI ĐĂNG NHẬP QUẢN TRỊ VIÊN)
         JPanel searchBody = new JPanel(new MigLayout("fillx, insets 0, gap 8", "[][grow, fill][]", "[]"));
         searchBody.setOpaque(false);
         txtSearchFirebaseUser = UiTheme.textField("", "Nhập Email, Số điện thoại hoặc mã tài khoản...");
@@ -345,36 +361,136 @@ public class MainFrame extends JFrame {
         searchBody.add(txtSearchFirebaseUser, "h 34!");
         searchBody.add(btnFindUser, "h 34!");
 
-        UiTheme.RoundedPanel searchCard = UiTheme.createSectionCard(
-                "Liên kết tài khoản khách hàng",
-                "Tìm nhanh hồ sơ khách hàng từ ứng dụng đặt sân để hiển thị và gắn thẻ",
+        memberSearchCard = UiTheme.createSectionCard(
+                "Tra cứu & liên kết tài khoản thành viên (Quản trị viên)",
+                "Chỉ Quản trị viên có quyền tra cứu hồ sơ khách hàng từ ứng dụng đặt sân để gắn hoặc cập nhật thẻ",
                 UiTheme.IconType.SEARCH, searchBody);
+        memberSearchCard.setVisible(false);
 
-        // Trạng thái trống khi chưa tìm khách hàng
-        UiTheme.RoundedPanel emptyCard = new UiTheme.RoundedPanel(
+        // Trạng thái 1 (LOCKED): Chưa quẹt thẻ hoặc chưa nhập PIN -> ẩn hoàn toàn dữ liệu chủ thẻ
+        UiTheme.RoundedPanel lockedCard = new UiTheme.RoundedPanel(
                 new MigLayout("fill, insets 24", "[grow, fill]", "push[][][][]push"),
                 12, UiTheme.BG_SURFACE, UiTheme.BORDER_SUBTLE);
-        JLabel emptyIcon = new JLabel(new UiTheme.VectorIcon(UiTheme.IconType.USER, 40, UiTheme.SLATE_BADGE_DOT));
-        emptyIcon.setHorizontalAlignment(SwingConstants.CENTER);
-        JLabel emptyTitle = new JLabel("Chưa có hồ sơ chủ thẻ", SwingConstants.CENTER);
-        emptyTitle.setFont(UiTheme.uiFont(Font.BOLD, 15));
-        emptyTitle.setForeground(UiTheme.TEXT_PRIMARY);
-        JLabel emptySub = new JLabel("Hãy tìm kiếm khách hàng ở phía trên hoặc đọc thông tin từ thẻ đã quẹt.", SwingConstants.CENTER);
-        emptySub.setFont(UiTheme.uiFont(Font.PLAIN, 12));
-        emptySub.setForeground(UiTheme.TEXT_MUTED);
-        JButton btnReadFromEmpty = UiTheme.secondaryButton("Đọc thông tin từ thẻ", UiTheme.IconType.DOWNLOAD);
-        btnReadFromEmpty.addActionListener(e -> onReadPersonalInfo());
+        JLabel lockedIcon = new JLabel(new UiTheme.VectorIcon(UiTheme.IconType.LOCK, 42, UiTheme.SLATE_BADGE_DOT));
+        lockedIcon.setHorizontalAlignment(SwingConstants.CENTER);
+        lblLockedTitle = new JLabel("Vui lòng quẹt thẻ & nhập mã PIN", SwingConstants.CENTER);
+        lblLockedTitle.setFont(UiTheme.uiFont(Font.BOLD, 15));
+        lblLockedTitle.setForeground(UiTheme.TEXT_PRIMARY);
+        lblLockedSub = new JLabel("Thông tin chủ thẻ chỉ hiển thị sau khi bạn quẹt thẻ và xác thực đúng mã PIN.", SwingConstants.CENTER);
+        lblLockedSub.setFont(UiTheme.uiFont(Font.PLAIN, 12));
+        lblLockedSub.setForeground(UiTheme.TEXT_MUTED);
+        btnLockedAction = UiTheme.primaryButton("Quẹt thẻ ngay", UiTheme.IconType.CARD);
+        btnLockedAction.addActionListener(e -> {
+            if (!cardService.isCardInserted()) {
+                onInsertCard();
+                return;
+            }
+            try {
+                if (cardService.getSummary().locked) {
+                    if (mainTabs != null && mainTabs.getTabCount() > 4) {
+                        mainTabs.setSelectedIndex(4);
+                    }
+                    return;
+                }
+            } catch (Exception ignored) {
+            }
+            onQuickVerifyPin();
+        });
 
-        emptyCard.add(emptyIcon, "alignx center, wrap, gapbottom 6");
-        emptyCard.add(emptyTitle, "growx, wrap, gapbottom 4");
-        emptyCard.add(emptySub, "growx, wrap, gapbottom 14");
-        emptyCard.add(btnReadFromEmpty, "alignx center, w pref!, h 36!");
+        lockedCard.add(lockedIcon, "alignx center, wrap, gapbottom 8");
+        lockedCard.add(lblLockedTitle, "growx, wrap, gapbottom 4");
+        lockedCard.add(lblLockedSub, "growx, wrap, gapbottom 16");
+        lockedCard.add(btnLockedAction, "alignx center, w pref!, h 38!");
 
-        // Card 2: Form thông tin chủ thẻ + Cột ảnh đại diện (chỉ hiện sau khi tìm khách hàng hoặc đọc từ thẻ)
+        // Trạng thái 2 (VIEW): Sau khi Quẹt thẻ -> Nhập PIN: Bảng thông tin từ thẻ + Ảnh đại diện + Đọc / Sửa
+        JPanel viewContent = new JPanel(new MigLayout("fill, insets 4 0 0 0, gap 16 10", "[136!][grow, fill]", "[][grow, fill][]"));
+        viewContent.setOpaque(false);
+
+        lblViewTableStatus = new JLabel("Đã xác thực PIN — Hãy bấm 'Đọc thông tin từ thẻ' để giải mã và hiển thị dữ liệu vào bảng.");
+        lblViewTableStatus.setFont(UiTheme.uiFont(Font.BOLD, 12));
+        lblViewTableStatus.setForeground(UiTheme.BLUE_TEXT);
+
+        JPanel viewAvatarCol = new JPanel(new MigLayout("wrap 1, insets 0, gapy 8", "[136!, center]"));
+        viewAvatarCol.setOpaque(false);
+        viewAvatarView = new UiTheme.AvatarView(
+                108, 16, UiTheme.BG_SUBTLE, UiTheme.BORDER_STRONG, UiTheme.SLATE_BADGE_DOT);
+        lblViewAvatarInfo = new JLabel("Chưa đọc từ thẻ", SwingConstants.CENTER);
+        lblViewAvatarInfo.setFont(UiTheme.uiFont(Font.PLAIN, 11));
+        lblViewAvatarInfo.setForeground(UiTheme.TEXT_MUTED);
+        viewAvatarCol.add(viewAvatarView);
+        viewAvatarCol.add(lblViewAvatarInfo, "growx");
+
+        memberInfoTableModel = new DefaultTableModel(new String[] { "Thông tin", "Giá trị" }, 0) {
+            @Override
+            public boolean isCellEditable(int row, int col) {
+                return false;
+            }
+        };
+        tblMemberInfo = new JTable(memberInfoTableModel);
+        UiTheme.styleTable(tblMemberInfo);
+        tblMemberInfo.setRowHeight(34);
+        tblMemberInfo.getColumnModel().getColumn(0).setPreferredWidth(185);
+        tblMemberInfo.getColumnModel().getColumn(0).setMaxWidth(220);
+        tblMemberInfo.getColumnModel().getColumn(1).setPreferredWidth(360);
+        tblMemberInfo.setDefaultRenderer(Object.class, new DefaultTableCellRenderer() {
+            @Override
+            public Component getTableCellRendererComponent(JTable table, Object value, boolean isSelected,
+                                                           boolean hasFocus, int row, int column) {
+                JLabel lbl = (JLabel) super.getTableCellRendererComponent(table, value, isSelected, hasFocus, row, column);
+                lbl.setBorder(new EmptyBorder(0, 12, 0, 12));
+                if (column == 0) {
+                    lbl.setFont(UiTheme.uiFont(Font.BOLD, 12));
+                    lbl.setForeground(UiTheme.TEXT_SECONDARY);
+                    if (!isSelected) {
+                        lbl.setBackground(UiTheme.BG_SUBTLE);
+                    }
+                } else {
+                    if (!isSelected) {
+                        lbl.setBackground(Color.WHITE);
+                    }
+                    if (row == 0) {
+                        lbl.setFont(UiTheme.uiFont(Font.BOLD, 13));
+                        lbl.setForeground(UiTheme.BRAND_NAVY);
+                    } else if (row == 5) {
+                        lbl.setFont(UiTheme.uiFont(Font.BOLD, 13));
+                        lbl.setForeground(UiTheme.BLUE_TEXT);
+                    } else if (row == 6) {
+                        lbl.setFont(UiTheme.uiFont(Font.BOLD, 13));
+                        lbl.setForeground(UiTheme.EMERALD_TEXT);
+                    } else {
+                        lbl.setFont(UiTheme.uiFont(Font.PLAIN, 13));
+                        lbl.setForeground(UiTheme.TEXT_PRIMARY);
+                    }
+                }
+                return lbl;
+            }
+        });
+
+        JScrollPane spMemberInfo = UiTheme.cleanScrollPane(tblMemberInfo);
+
+        JButton btnReadView = UiTheme.primaryButton("Đọc thông tin từ thẻ", UiTheme.IconType.DOWNLOAD);
+        btnReadView.addActionListener(e -> onReadPersonalInfo());
+
+        btnEditView = UiTheme.infoButton("Sửa thông tin", UiTheme.IconType.EDIT);
+        btnEditView.setEnabled(false);
+        btnEditView.setToolTipText("Bấm 'Đọc thông tin từ thẻ' trước để xem và sửa thông tin");
+        btnEditView.addActionListener(e -> enterMemberEditMode());
+
+        viewContent.add(lblViewTableStatus, "span 2, growx, wrap");
+        viewContent.add(viewAvatarCol, "aligny top");
+        viewContent.add(spMemberInfo, "grow, wrap");
+        viewContent.add(btnReadView, "span 2, split 2, alignx left, gaptop 4, gapright 10, h 38!");
+        viewContent.add(btnEditView, "h 38!");
+
+        UiTheme.RoundedPanel viewCard = UiTheme.createSectionCard(
+                "Thông tin chủ thẻ thành viên",
+                "Dữ liệu cá nhân và ví thẻ được giải mã trực tiếp từ thẻ của bạn",
+                UiTheme.IconType.USER, viewContent);
+
+        // Trạng thái 3 (EDIT): Form sửa thông tin & ảnh đại diện + Lưu / Hủy / Đọc lại
         JPanel profileContent = new JPanel(new MigLayout("fillx, insets 4 0 0 0, gap 16", "[136!][grow, fill]", "[top]"));
         profileContent.setOpaque(false);
 
-        // Cột trái: Ảnh đại diện chủ thẻ
         JPanel avatarCol = new JPanel(new MigLayout("wrap 1, insets 0, gapy 8", "[136!, center]"));
         avatarCol.setOpaque(false);
         profileAvatarView = new UiTheme.AvatarView(
@@ -394,11 +510,13 @@ public class MainFrame extends JFrame {
         avatarCol.add(btnPickAvatar, "growx, h 32!");
         avatarCol.add(btnClearAvatar, "growx, h 30!");
 
-        // Cột phải: Các trường hồ sơ cá nhân
         JPanel formBody = new JPanel(new MigLayout("wrap 4, fillx, insets 0, gap 10 12",
                 "[right, 138!][grow, fill][right, 130!][grow, fill]"));
         formBody.setOpaque(false);
         txtCardId = UiTheme.textField("", "VD: FC-2026-0001");
+        txtCardId.setEditable(false);
+        txtCardId.setBackground(UiTheme.BG_SUBTLE);
+        txtCardId.setToolTipText("Mã thẻ định danh (chỉ Quản trị viên được phép thay đổi)");
         txtFirebaseUid = UiTheme.textField("", "Tự điền khi liên kết tài khoản");
         txtFirebaseUid.setEditable(false);
         txtFirebaseUid.setBackground(UiTheme.BG_SUBTLE);
@@ -423,38 +541,189 @@ public class MainFrame extends JFrame {
         formBody.add(UiTheme.formLabel("Đội bóng:"));
         formBody.add(txtTeamName, "h 36!");
 
-        JButton btnSave = UiTheme.primaryButton("Lưu thông tin & ảnh", UiTheme.IconType.SAVE);
+        JButton btnSave = UiTheme.primaryButton("Lưu", UiTheme.IconType.SAVE);
         btnSave.addActionListener(e -> onSavePersonalInfo());
 
-        JButton btnRead = UiTheme.secondaryButton("Đọc từ thẻ", UiTheme.IconType.DOWNLOAD);
-        btnRead.addActionListener(e -> onReadPersonalInfo());
+        JButton btnCancelEdit = UiTheme.secondaryButton("Hủy", null);
+        btnCancelEdit.addActionListener(e -> onCancelMemberEdit());
 
-        formBody.add(btnSave, "span 4, split 2, alignx left, gaptop 10, gapright 10, h 38!");
-        formBody.add(btnRead, "h 38!");
+        JButton btnReadEdit = UiTheme.secondaryButton("Đọc thông tin từ thẻ", UiTheme.IconType.DOWNLOAD);
+        btnReadEdit.addActionListener(e -> onReadPersonalInfo());
+
+        formBody.add(btnSave, "span 4, split 3, alignx left, gaptop 10, gapright 10, h 38!");
+        formBody.add(btnCancelEdit, "gapright 10, h 38!");
+        formBody.add(btnReadEdit, "h 38!");
 
         profileContent.add(avatarCol, "aligny top");
         profileContent.add(formBody, "growx");
 
         UiTheme.RoundedPanel formCard = UiTheme.createSectionCard(
-                "Hồ sơ chủ thẻ thành viên",
-                "Ảnh và thông tin cá nhân được nén & mã hóa an toàn trực tiếp trên thẻ",
-                UiTheme.IconType.USER, profileContent);
+                "Chỉnh sửa thông tin chủ thẻ",
+                "Cập nhật ảnh đại diện và thông tin cá nhân, sau đó bấm Lưu để mã hóa lên thẻ",
+                UiTheme.IconType.EDIT, profileContent);
 
         memberProfileCardLayout = new CardLayout();
         memberProfileContainer = new JPanel(memberProfileCardLayout);
         memberProfileContainer.setOpaque(false);
-        memberProfileContainer.add(emptyCard, "EMPTY");
-        memberProfileContainer.add(formCard, "PROFILE");
-        memberProfileCardLayout.show(memberProfileContainer, "EMPTY");
+        memberProfileContainer.add(lockedCard, MEMBER_STATE_LOCKED);
+        memberProfileContainer.add(viewCard, MEMBER_STATE_VIEW);
+        memberProfileContainer.add(formCard, MEMBER_STATE_EDIT);
+        memberProfileCardLayout.show(memberProfileContainer, MEMBER_STATE_LOCKED);
 
-        root.add(searchCard, "wrap");
+        root.add(memberSearchCard, "wrap");
         root.add(memberProfileContainer, "grow");
         return root;
     }
 
-    private void setMemberProfileVisible(boolean visible) {
+    private void showMemberCardState(String state) {
         if (memberProfileCardLayout != null && memberProfileContainer != null) {
-            memberProfileCardLayout.show(memberProfileContainer, visible ? "PROFILE" : "EMPTY");
+            memberProfileCardLayout.show(memberProfileContainer, state);
+        }
+    }
+
+    private void updateLockedStatePrompt() {
+        if (lblLockedTitle == null || lblLockedSub == null || btnLockedAction == null) return;
+        if (!cardService.isCardInserted()) {
+            lblLockedTitle.setText("Vui lòng quẹt thẻ & nhập mã PIN");
+            lblLockedSub.setText("Thông tin chủ thẻ chỉ hiển thị sau khi bạn quẹt thẻ và xác thực đúng mã PIN.");
+            btnLockedAction.setText("Quẹt thẻ ngay");
+            btnLockedAction.setIcon(new UiTheme.VectorIcon(UiTheme.IconType.CARD, 15, Color.WHITE));
+            btnLockedAction.putClientProperty("FlatLaf.style",
+                    "background:#059669; hoverBackground:#047857; pressedBackground:#065F46;"
+                            + "foreground:#FFFFFF; borderWidth:0; focusWidth:2; arc:8; margin:6,14,6,14");
+            return;
+        }
+        boolean locked = false;
+        try {
+            locked = cardService.getSummary().locked;
+        } catch (Exception ignored) {
+        }
+        if (locked) {
+            lblLockedTitle.setText("Thẻ hiện đang bị khóa");
+            lblLockedSub.setText("Vui lòng chuyển sang tab Bảo mật và dùng mã PUK để mở khóa thẻ.");
+            btnLockedAction.setText("Mở tab Bảo mật");
+            btnLockedAction.setIcon(new UiTheme.VectorIcon(UiTheme.IconType.SHIELD, 15, Color.WHITE));
+            btnLockedAction.putClientProperty("FlatLaf.style",
+                    "background:#DC2626; hoverBackground:#B91C1C; pressedBackground:#991B1B;"
+                            + "foreground:#FFFFFF; borderWidth:0; focusWidth:2; arc:8; margin:6,14,6,14");
+        } else {
+            lblLockedTitle.setText("Thẻ đã sẵn sàng — Vui lòng nhập mã PIN");
+            lblLockedSub.setText("Xác thực mã PIN để đọc bảng thông tin chủ thẻ và chỉnh sửa hồ sơ của bạn.");
+            btnLockedAction.setText("Nhập mã PIN");
+            btnLockedAction.setIcon(new UiTheme.VectorIcon(UiTheme.IconType.KEY, 15, Color.WHITE));
+            btnLockedAction.putClientProperty("FlatLaf.style",
+                    "background:#2563EB; hoverBackground:#1D4ED8; pressedBackground:#1E40AF;"
+                            + "foreground:#FFFFFF; borderWidth:0; focusWidth:2; arc:8; margin:6,14,6,14");
+        }
+    }
+
+    private static String safeFieldValue(String val, String fallback) {
+        return (val != null && !val.trim().isEmpty()) ? val.trim() : fallback;
+    }
+
+    private void updateViewTableStatus() {
+        if (lblViewTableStatus == null) return;
+        if (memberTableLoaded) {
+            lblViewTableStatus.setText("Đã đọc thông tin trực tiếp từ thẻ. Bạn có thể bấm 'Sửa thông tin' để cập nhật hồ sơ.");
+            lblViewTableStatus.setForeground(UiTheme.EMERALD_TEXT);
+            if (btnEditView != null) {
+                btnEditView.setEnabled(true);
+                btnEditView.setToolTipText("Chỉnh sửa thông tin cá nhân & ảnh đại diện trên thẻ");
+            }
+        } else {
+            lblViewTableStatus.setText("Đã xác thực PIN — Hãy bấm 'Đọc thông tin từ thẻ' để giải mã và hiển thị dữ liệu vào bảng.");
+            lblViewTableStatus.setForeground(UiTheme.BLUE_TEXT);
+            if (btnEditView != null) {
+                btnEditView.setEnabled(false);
+                btnEditView.setToolTipText("Bấm 'Đọc thông tin từ thẻ' trước để xem và sửa thông tin");
+            }
+            if (viewAvatarView != null) viewAvatarView.clearAvatar();
+            if (lblViewAvatarInfo != null) lblViewAvatarInfo.setText("Chưa đọc từ thẻ");
+            if (memberInfoTableModel != null) memberInfoTableModel.setRowCount(0);
+        }
+    }
+
+    private void refreshMemberInfoTable() {
+        if (memberInfoTableModel == null) return;
+        memberInfoTableModel.setRowCount(0);
+        if (!cardService.isCardInserted() || !cardService.isPinVerifiedSession() || !memberTableLoaded) {
+            return;
+        }
+        String cid = currentMember != null ? currentMember.cardId : "";
+        if (cid == null || cid.trim().isEmpty()) {
+            try {
+                cid = cardService.getCardId();
+            } catch (Exception ignored) {
+            }
+        }
+        String tierText = "---";
+        String balanceText = "0 VND";
+        String pointsText = "0 điểm";
+        try {
+            CardModels.CardSummary s = cardService.getSummary();
+            tierText = "Hạng " + s.getTierName();
+            balanceText = vndFormat.format(s.balance) + " VND";
+            pointsText = s.loyaltyPoints + " điểm";
+        } catch (Exception ignored) {
+        }
+        memberInfoTableModel.addRow(new Object[] { "Mã thẻ thành viên", safeFieldValue(cid, "Chưa gắn mã thẻ") });
+        memberInfoTableModel.addRow(new Object[] { "Họ và tên", safeFieldValue(currentMember.fullName, "---") });
+        memberInfoTableModel.addRow(new Object[] { "Số điện thoại", safeFieldValue(currentMember.phoneNumber, "---") });
+        memberInfoTableModel.addRow(new Object[] { "Ngày sinh", safeFieldValue(currentMember.dateOfBirth, "---") });
+        memberInfoTableModel.addRow(new Object[] { "Đội bóng", safeFieldValue(currentMember.teamName, "---") });
+        memberInfoTableModel.addRow(new Object[] { "Hạng thành viên", tierText });
+        memberInfoTableModel.addRow(new Object[] { "Số dư ví thẻ", balanceText });
+        memberInfoTableModel.addRow(new Object[] { "Điểm tích lũy", pointsText });
+    }
+
+    private void syncEditFieldsFromCurrentMember() {
+        if (currentMember == null) currentMember = new CardModels.MemberInfo();
+        String cid = currentMember.cardId != null ? currentMember.cardId : "";
+        if (cid.isEmpty() && cardService.isCardInserted() && cardService.isPinVerifiedSession()) {
+            try {
+                cid = cardService.getCardId();
+            } catch (Exception ignored) {
+            }
+        }
+        txtCardId.setText(cid != null ? cid : "");
+        txtFirebaseUid.setText(currentMember.firebaseUid != null ? currentMember.firebaseUid : "");
+        txtFullName.setText(currentMember.fullName != null ? currentMember.fullName : "");
+        txtPhone.setText(currentMember.phoneNumber != null ? currentMember.phoneNumber : "");
+        txtDob.setText(currentMember.dateOfBirth != null ? currentMember.dateOfBirth : "");
+        txtTeamName.setText(currentMember.teamName != null ? currentMember.teamName : "");
+    }
+
+    private void enterMemberEditMode() {
+        if (!cardService.isPinVerifiedSession() && !isAdminMode) {
+            showError("Vui lòng quẹt thẻ và xác thực mã PIN trước khi sửa thông tin!");
+            return;
+        }
+        if (!memberTableLoaded && !isAdminMode) {
+            showError("Vui lòng bấm 'Đọc thông tin từ thẻ' trước khi sửa thông tin!");
+            return;
+        }
+        syncEditFieldsFromCurrentMember();
+        showMemberCardState(MEMBER_STATE_EDIT);
+        SwingUtilities.invokeLater(txtFullName::requestFocusInWindow);
+    }
+
+    private void onCancelMemberEdit() {
+        syncEditFieldsFromCurrentMember();
+        if (avatarDirty) {
+            byte[] onCardAvatar = null;
+            if (cardService.isCardInserted() && cardService.isPinVerifiedSession()) {
+                try {
+                    onCardAvatar = cardService.readAvatar();
+                } catch (Exception ignored) {
+                }
+            }
+            applyLoadedAvatarToViews(onCardAvatar);
+        }
+        if (cardService.isCardInserted() && cardService.isPinVerifiedSession()) {
+            refreshMemberInfoTable();
+            showMemberCardState(MEMBER_STATE_VIEW);
+        } else {
+            showMemberCardState(MEMBER_STATE_LOCKED);
         }
     }
 
@@ -826,10 +1095,23 @@ public class MainFrame extends JFrame {
             }
         });
 
+        tblAdminUsers.addMouseListener(new MouseAdapter() {
+            @Override
+            public void mouseClicked(MouseEvent e) {
+                if (e.getClickCount() == 2 && SwingUtilities.isLeftMouseButton(e)) {
+                    int viewRow = tblAdminUsers.rowAtPoint(e.getPoint());
+                    int viewCol = tblAdminUsers.columnAtPoint(e.getPoint());
+                    if (viewRow >= 0 && viewCol > 0 && viewRow < adminFilteredUsers.size()) {
+                        openAdminMemberDetailDialog(adminFilteredUsers.get(viewRow));
+                    }
+                }
+            }
+        });
+
         JScrollPane tableScroll = UiTheme.cleanScrollPane(tblAdminUsers);
         UiTheme.RoundedPanel tableCard = UiTheme.createSectionCard(
                 "Danh sách người dùng & quản lý trạng thái thẻ",
-                "Tích chọn nhiều người dùng để cấp thẻ hàng loạt, khóa thẻ hoặc mở khóa thẻ cùng lúc",
+                "Tích chọn để cấp/khóa/mở thẻ hàng loạt — Nhấp đúp vào 1 dòng để xem & sửa hồ sơ chi tiết",
                 UiTheme.IconType.USERS, tableScroll);
 
         // Hàng 4: Khung cấu hình Cấp thẻ hàng loạt & Mở / Khóa thẻ
@@ -1115,10 +1397,16 @@ public class MainFrame extends JFrame {
         txtTeamName.setText("");
         pendingAvatarBytes = null;
         avatarDirty = false;
+        memberTableLoaded = false;
         if (cardAvatarView != null) cardAvatarView.clearAvatar();
+        if (viewAvatarView != null) viewAvatarView.clearAvatar();
         if (profileAvatarView != null) profileAvatarView.clearAvatar();
+        if (lblViewAvatarInfo != null) lblViewAvatarInfo.setText("Chưa đọc từ thẻ");
         if (lblAvatarInfo != null) lblAvatarInfo.setText("Chưa có ảnh");
-        setMemberProfileVisible(false);
+        if (memberInfoTableModel != null) memberInfoTableModel.setRowCount(0);
+        updateViewTableStatus();
+        showMemberCardState(MEMBER_STATE_LOCKED);
+        updateLockedStatePrompt();
     }
 
     private void onQuickVerifyPin() {
@@ -1153,6 +1441,7 @@ public class MainFrame extends JFrame {
     private void doVerifyPin(String pin) {
         try {
             cardService.verifyPin(pin);
+            memberTableLoaded = false;
             updateCardAndPinBadges();
             refreshPublicCardId();
             tryLoadPersonalInfoSilently();
@@ -1161,6 +1450,8 @@ public class MainFrame extends JFrame {
                 return;
             }
             refreshCardSummary();
+            updateViewTableStatus();
+            showMemberCardState(MEMBER_STATE_VIEW);
             // Tự động tải đơn đặt sân chưa thanh toán của chủ thẻ (nếu đang trực tuyến)
             loadBookingsSilently();
         } catch (SmartCardService.CardException ex) {
@@ -1238,10 +1529,13 @@ public class MainFrame extends JFrame {
                 lblVisualCardId.setText("ID: " + info.cardId);
                 lblVisualHolder.setText(info.fullName);
                 lblVisualHolder.setForeground(Color.WHITE);
-                setMemberProfileVisible(true);
+            } else {
+                currentMember = new CardModels.MemberInfo();
+                syncEditFieldsFromCurrentMember();
             }
             byte[] avatar = cardService.readAvatar();
             applyLoadedAvatarToViews(avatar);
+            refreshMemberInfoTable();
         } catch (Exception ignored) {
         }
     }
@@ -1250,14 +1544,22 @@ public class MainFrame extends JFrame {
         pendingAvatarBytes = (avatarBytes != null && avatarBytes.length > 0) ? avatarBytes : null;
         avatarDirty = false;
         if (pendingAvatarBytes != null) {
+            String infoText = String.format(Locale.US, "Trên thẻ (%.1f KB)", pendingAvatarBytes.length / 1024.0);
             if (cardAvatarView != null) cardAvatarView.setAvatarBytes(pendingAvatarBytes);
             if (profileAvatarView != null) profileAvatarView.setAvatarBytes(pendingAvatarBytes);
-            if (lblAvatarInfo != null) {
-                lblAvatarInfo.setText(String.format(Locale.US, "Trên thẻ (%.1f KB)", pendingAvatarBytes.length / 1024.0));
+            if (lblAvatarInfo != null) lblAvatarInfo.setText(infoText);
+            if (memberTableLoaded) {
+                if (viewAvatarView != null) viewAvatarView.setAvatarBytes(pendingAvatarBytes);
+                if (lblViewAvatarInfo != null) lblViewAvatarInfo.setText(infoText);
+            } else {
+                if (viewAvatarView != null) viewAvatarView.clearAvatar();
+                if (lblViewAvatarInfo != null) lblViewAvatarInfo.setText("Chưa đọc từ thẻ");
             }
         } else {
             if (cardAvatarView != null) cardAvatarView.clearAvatar();
+            if (viewAvatarView != null) viewAvatarView.clearAvatar();
             if (profileAvatarView != null) profileAvatarView.clearAvatar();
+            if (lblViewAvatarInfo != null) lblViewAvatarInfo.setText(memberTableLoaded ? "Chưa có ảnh" : "Chưa đọc từ thẻ");
             if (lblAvatarInfo != null) lblAvatarInfo.setText("Chưa có ảnh");
         }
     }
@@ -1288,6 +1590,10 @@ public class MainFrame extends JFrame {
     }
 
     private void onFindFirebaseUser() {
+        if (!isAdminMode) {
+            showError("Chỉ Quản trị viên mới có quyền tra cứu thông tin thành viên!");
+            return;
+        }
         String keyword = txtSearchFirebaseUser.getText().trim();
         if (keyword.isEmpty()) {
             showError("Vui lòng nhập Email, Số điện thoại hoặc mã tài khoản cần tìm!");
@@ -1300,7 +1606,6 @@ public class MainFrame extends JFrame {
         try {
             Map<String, Object> user = firebaseService.findUserByEmailOrPhone(keyword);
             if (user == null) {
-                setMemberProfileVisible(false);
                 showError("Không tìm thấy khách hàng phù hợp.");
                 return;
             }
@@ -1312,7 +1617,7 @@ public class MainFrame extends JFrame {
             if (user.get("cardId") != null && !String.valueOf(user.get("cardId")).isEmpty()) {
                 txtCardId.setText(String.valueOf(user.get("cardId")));
             }
-            setMemberProfileVisible(true);
+            showMemberCardState(MEMBER_STATE_EDIT);
 
             // Nếu tài khoản trên Firebase có sẵn avatarUrl -> tải nền để hiển thị sẵn
             Object avatarUrlObj = user.get("avatarUrl");
@@ -1376,12 +1681,17 @@ public class MainFrame extends JFrame {
                 cardService.migrateStoragePath(unifiedPath, wasDefaultTemp);
             }
             currentMember = info;
+            memberTableLoaded = true;
+            applyLoadedAvatarToViews(pendingAvatarBytes);
             lblVisualCardId.setText("ID: " + info.cardId);
             lblVisualHolder.setText(info.fullName);
             lblVisualHolder.setForeground(Color.WHITE);
 
             syncCardStateToFirebase(true);
             refreshCardSummary();
+            refreshMemberInfoTable();
+            updateViewTableStatus();
+            showMemberCardState(MEMBER_STATE_VIEW);
             syncAdminRowFromCurrentCard();
             loadBookingsSilently();
             JOptionPane.showMessageDialog(this, "Đã lưu thông tin & ảnh chủ thẻ thành công!");
@@ -1393,25 +1703,29 @@ public class MainFrame extends JFrame {
     private void onReadPersonalInfo() {
         try {
             CardModels.MemberInfo info = cardService.readPersonalInfo();
+            byte[] avatar = cardService.readAvatar();
+            memberTableLoaded = true;
+            applyLoadedAvatarToViews(avatar);
             if (info == null || ((info.cardId == null || info.cardId.isEmpty())
                     && (info.fullName == null || info.fullName.isEmpty()))) {
-                setMemberProfileVisible(false);
-                showError("Thẻ này chưa có thông tin chủ thẻ! Hãy tìm khách hàng ở phía trên trước.");
+                currentMember = new CardModels.MemberInfo();
+                syncEditFieldsFromCurrentMember();
+                refreshMemberInfoTable();
+                updateViewTableStatus();
+                showMemberCardState(MEMBER_STATE_VIEW);
+                JOptionPane.showMessageDialog(this,
+                        "Thẻ này chưa có thông tin cá nhân.\nHãy bấm 'Sửa thông tin' để cập nhật hồ sơ chủ thẻ.",
+                        "Thông báo", JOptionPane.INFORMATION_MESSAGE);
                 return;
             }
             currentMember = info;
-            txtCardId.setText(info.cardId);
-            txtFirebaseUid.setText(info.firebaseUid);
-            txtFullName.setText(info.fullName);
-            txtPhone.setText(info.phoneNumber);
-            txtDob.setText(info.dateOfBirth);
-            txtTeamName.setText(info.teamName);
+            syncEditFieldsFromCurrentMember();
             lblVisualCardId.setText("ID: " + info.cardId);
             lblVisualHolder.setText(info.fullName);
             lblVisualHolder.setForeground(Color.WHITE);
-            byte[] avatar = cardService.readAvatar();
-            applyLoadedAvatarToViews(avatar);
-            setMemberProfileVisible(true);
+            refreshMemberInfoTable();
+            updateViewTableStatus();
+            showMemberCardState(MEMBER_STATE_VIEW);
             JOptionPane.showMessageDialog(this, "Đã đọc thông tin & ảnh chủ thẻ thành công!");
         } catch (Exception ex) {
             showError(ex.getMessage());
@@ -2120,6 +2434,419 @@ public class MainFrame extends JFrame {
                 errors.isEmpty() ? JOptionPane.INFORMATION_MESSAGE : JOptionPane.WARNING_MESSAGE);
     }
 
+    private void openAdminMemberDetailDialog(CardModels.AdminUserCardRow row) {
+        if (!isAdminMode || row == null) {
+            return;
+        }
+        JDialog dlg = createAdminMemberDetailDialog(row);
+        dlg.setVisible(true);
+    }
+
+    private JDialog createAdminMemberDetailDialog(CardModels.AdminUserCardRow row) {
+        JDialog dlg = new JDialog(this, "Hồ sơ thành viên — " + safeFieldValue(row.displayName, row.uid), true);
+        dlg.setSize(820, 605);
+        dlg.setMinimumSize(new Dimension(740, 540));
+        dlg.setLocationRelativeTo(this);
+        dlg.getContentPane().setBackground(UiTheme.BG_CANVAS);
+
+        Path cardFile = row.hasCard() ? SmartCardService.getCardFilePath(ADMIN_CARDS_DIR, row.cardId) : null;
+        boolean hasLocalCard = cardFile != null && Files.isRegularFile(cardFile);
+
+        // Trạng thái hồ sơ đang xem / sửa bên trong hộp thoại
+        final CardModels.MemberInfo[] loadedInfo = new CardModels.MemberInfo[1];
+        final byte[][] currentAvatar = new byte[1][];
+        final byte[][] pendingAvatar = new byte[1][];
+        final boolean[] avatarModified = new boolean[] { false };
+
+        Runnable loadFromSources = () -> {
+            CardModels.MemberInfo base = new CardModels.MemberInfo(
+                    safeFieldValue(row.cardId, ""),
+                    safeFieldValue(row.uid, ""),
+                    safeFieldValue(row.displayName, ""),
+                    safeFieldValue(row.phoneNumber, ""),
+                    safeFieldValue(row.dateOfBirth, ""),
+                    safeFieldValue(row.teamName, "")
+            );
+            byte[] av = null;
+            if (hasLocalCard) {
+                SmartCardService.AdminCardProfile cardProfile = SmartCardService.adminReadProfileFromDisk(cardFile);
+                if (cardProfile != null) {
+                    if (cardProfile.memberInfo != null) {
+                        CardModels.MemberInfo cm = cardProfile.memberInfo;
+                        if (cm.cardId != null && !cm.cardId.isEmpty()) base.cardId = cm.cardId;
+                        if (cm.firebaseUid != null && !cm.firebaseUid.isEmpty()) base.firebaseUid = cm.firebaseUid;
+                        if (cm.fullName != null && !cm.fullName.isEmpty()) base.fullName = cm.fullName;
+                        if (cm.phoneNumber != null && !cm.phoneNumber.isEmpty()) base.phoneNumber = cm.phoneNumber;
+                        if (cm.dateOfBirth != null && !cm.dateOfBirth.isEmpty()) base.dateOfBirth = cm.dateOfBirth;
+                        if (cm.teamName != null && !cm.teamName.isEmpty()) base.teamName = cm.teamName;
+                    }
+                    av = cardProfile.avatarBytes;
+                    if (cardProfile.summary != null) {
+                        row.balance = cardProfile.summary.balance;
+                        row.loyaltyPoints = cardProfile.summary.loyaltyPoints;
+                        row.totalSpent = cardProfile.summary.totalSpent;
+                        row.memberTier = cardProfile.summary.getTierKey();
+                        if (!"lost".equalsIgnoreCase(row.cardStatus)) {
+                            row.cardStatus = cardProfile.summary.locked ? "locked" : "active";
+                        }
+                    }
+                }
+            }
+            loadedInfo[0] = base;
+            currentAvatar[0] = av;
+            pendingAvatar[0] = av;
+            avatarModified[0] = false;
+        };
+        loadFromSources.run();
+
+        CardLayout dlgCards = new CardLayout();
+        JPanel root = new JPanel(dlgCards);
+        root.setBackground(UiTheme.BG_CANVAS);
+        root.setBorder(new EmptyBorder(14, 14, 14, 14));
+
+        // ===================== TRẠNG THÁI 1: VIEW (BẢNG + ẢNH) =====================
+        JPanel viewContent = new JPanel(new MigLayout("fill, insets 4 0 0 0, gap 16 10", "[136!][grow, fill]", "[grow, fill][]"));
+        viewContent.setOpaque(false);
+
+        JPanel dlgViewAvatarCol = new JPanel(new MigLayout("wrap 1, insets 0, gapy 8", "[136!, center]"));
+        dlgViewAvatarCol.setOpaque(false);
+        UiTheme.AvatarView dlgViewAvatar = new UiTheme.AvatarView(
+                108, 16, UiTheme.BG_SUBTLE, UiTheme.BORDER_STRONG, UiTheme.SLATE_BADGE_DOT);
+        JLabel lblDlgViewAvatar = new JLabel(hasLocalCard ? "Chưa có ảnh" : "Chưa có thẻ cục bộ", SwingConstants.CENTER);
+        lblDlgViewAvatar.setFont(UiTheme.uiFont(Font.PLAIN, 11));
+        lblDlgViewAvatar.setForeground(UiTheme.TEXT_MUTED);
+        dlgViewAvatarCol.add(dlgViewAvatar);
+        dlgViewAvatarCol.add(lblDlgViewAvatar, "growx");
+
+        DefaultTableModel dlgTableModel = new DefaultTableModel(new String[] { "Thông tin", "Giá trị" }, 0) {
+            @Override
+            public boolean isCellEditable(int r, int c) {
+                return false;
+            }
+        };
+        JTable tblDetail = new JTable(dlgTableModel);
+        UiTheme.styleTable(tblDetail);
+        tblDetail.setRowHeight(32);
+        tblDetail.getColumnModel().getColumn(0).setPreferredWidth(175);
+        tblDetail.getColumnModel().getColumn(0).setMaxWidth(210);
+        tblDetail.getColumnModel().getColumn(1).setPreferredWidth(410);
+        tblDetail.setDefaultRenderer(Object.class, new DefaultTableCellRenderer() {
+            @Override
+            public Component getTableCellRendererComponent(JTable table, Object value, boolean isSelected,
+                                                           boolean hasFocus, int r, int c) {
+                JLabel lbl = (JLabel) super.getTableCellRendererComponent(table, value, isSelected, hasFocus, r, c);
+                lbl.setBorder(new EmptyBorder(0, 12, 0, 12));
+                if (c == 0) {
+                    lbl.setFont(UiTheme.uiFont(Font.BOLD, 12));
+                    lbl.setForeground(UiTheme.TEXT_SECONDARY);
+                    if (!isSelected) lbl.setBackground(UiTheme.BG_SUBTLE);
+                } else {
+                    if (!isSelected) lbl.setBackground(Color.WHITE);
+                    String val = value == null ? "" : value.toString();
+                    if (r == 0) {
+                        lbl.setFont(UiTheme.uiFont(Font.BOLD, 13));
+                        lbl.setForeground(UiTheme.BRAND_NAVY);
+                    } else if (r == 7) {
+                        lbl.setFont(UiTheme.uiFont(Font.BOLD, 12));
+                        if ("Đang hoạt động".equals(val)) {
+                            lbl.setForeground(UiTheme.EMERALD_TEXT);
+                        } else if ("Đã khóa".equals(val) || "Báo mất".equals(val)) {
+                            lbl.setForeground(UiTheme.RED_TEXT);
+                        } else {
+                            lbl.setForeground(UiTheme.AMBER_TEXT);
+                        }
+                    } else if (r == 8) {
+                        lbl.setFont(UiTheme.uiFont(Font.BOLD, 13));
+                        lbl.setForeground(UiTheme.BLUE_TEXT);
+                    } else if (r == 9) {
+                        lbl.setFont(UiTheme.uiFont(Font.BOLD, 13));
+                        lbl.setForeground(UiTheme.EMERALD_TEXT);
+                    } else {
+                        lbl.setFont(UiTheme.uiFont(Font.PLAIN, 13));
+                        lbl.setForeground(UiTheme.TEXT_PRIMARY);
+                    }
+                }
+                return lbl;
+            }
+        });
+        JScrollPane spDetail = UiTheme.cleanScrollPane(tblDetail);
+
+        // ===================== TRẠNG THÁI 2: EDIT (FORM + ẢNH + LƯU) =====================
+        JPanel editContent = new JPanel(new MigLayout("fillx, insets 4 0 0 0, gap 16", "[136!][grow, fill]", "[top]"));
+        editContent.setOpaque(false);
+
+        JPanel dlgEditAvatarCol = new JPanel(new MigLayout("wrap 1, insets 0, gapy 8", "[136!, center]"));
+        dlgEditAvatarCol.setOpaque(false);
+        UiTheme.AvatarView dlgEditAvatar = new UiTheme.AvatarView(
+                108, 16, UiTheme.BG_SUBTLE, UiTheme.BORDER_STRONG, UiTheme.SLATE_BADGE_DOT);
+        JLabel lblDlgEditAvatar = new JLabel(hasLocalCard ? "Chưa có ảnh" : "Cấp thẻ để lưu ảnh", SwingConstants.CENTER);
+        lblDlgEditAvatar.setFont(UiTheme.uiFont(Font.PLAIN, 11));
+        lblDlgEditAvatar.setForeground(UiTheme.TEXT_MUTED);
+
+        JButton btnDlgPickAvatar = UiTheme.secondaryButton("Chọn ảnh", UiTheme.IconType.IMAGE);
+        JButton btnDlgClearAvatar = UiTheme.secondaryButton("Xóa ảnh", null);
+        btnDlgPickAvatar.setEnabled(hasLocalCard);
+        btnDlgClearAvatar.setEnabled(hasLocalCard);
+        if (!hasLocalCard) {
+            btnDlgPickAvatar.setToolTipText("Người dùng chưa có file thẻ cục bộ — hãy cấp thẻ trước để lưu ảnh lên chip");
+            btnDlgClearAvatar.setToolTipText("Người dùng chưa có file thẻ cục bộ");
+        }
+
+        btnDlgPickAvatar.addActionListener(e -> {
+            JFileChooser chooser = new JFileChooser();
+            chooser.setDialogTitle("Chọn ảnh đại diện thành viên (JPG / PNG)");
+            chooser.setFileFilter(new FileNameExtensionFilter("Hình ảnh (JPG, JPEG, PNG)", "jpg", "jpeg", "png"));
+            if (chooser.showOpenDialog(dlg) != JFileChooser.APPROVE_OPTION) return;
+            try {
+                byte[] compressed = SmartCardService.compressAvatarFromFile(chooser.getSelectedFile());
+                pendingAvatar[0] = compressed;
+                avatarModified[0] = true;
+                dlgEditAvatar.setAvatarBytes(compressed);
+                lblDlgEditAvatar.setText(String.format(Locale.US, "Sẵn sàng (%.1f KB)", compressed.length / 1024.0));
+            } catch (Exception ex) {
+                JOptionPane.showMessageDialog(dlg, "Không thể xử lý ảnh: " + ex.getMessage(),
+                        "Thông báo", JOptionPane.ERROR_MESSAGE);
+            }
+        });
+        btnDlgClearAvatar.addActionListener(e -> {
+            pendingAvatar[0] = null;
+            avatarModified[0] = true;
+            dlgEditAvatar.clearAvatar();
+            lblDlgEditAvatar.setText("Sẽ xóa khi lưu");
+        });
+
+        dlgEditAvatarCol.add(dlgEditAvatar);
+        dlgEditAvatarCol.add(lblDlgEditAvatar, "growx");
+        dlgEditAvatarCol.add(btnDlgPickAvatar, "growx, h 32!");
+        dlgEditAvatarCol.add(btnDlgClearAvatar, "growx, h 30!");
+
+        JPanel editForm = new JPanel(new MigLayout("wrap 4, fillx, insets 0, gap 10 12",
+                "[right, 130!][grow, fill][right, 108!][grow, fill]"));
+        editForm.setOpaque(false);
+
+        JTextField tfCardId = UiTheme.textField("", "Chưa cấp thẻ");
+        tfCardId.setEditable(false);
+        tfCardId.setBackground(UiTheme.BG_SUBTLE);
+        tfCardId.setToolTipText("Mã thẻ định danh (dùng Cấp thẻ hoặc Cấp lại thẻ ở bảng Quản trị để thay đổi)");
+
+        JTextField tfUid = UiTheme.textField("", "");
+        tfUid.setEditable(false);
+        tfUid.setBackground(UiTheme.BG_SUBTLE);
+
+        JTextField tfEmail = UiTheme.textField("", "Chưa có email");
+        tfEmail.setEditable(false);
+        tfEmail.setBackground(UiTheme.BG_SUBTLE);
+
+        JTextField tfFullName = UiTheme.textField("", "Nhập họ và tên");
+        JTextField tfPhone = UiTheme.textField("", "10 chữ số (03/05/07/08/09...)");
+        JTextField tfDob = UiTheme.textField("", "dd/MM/yyyy");
+        JTextField tfTeam = UiTheme.textField("", "Tên đội bóng tham gia");
+
+        editForm.add(UiTheme.formLabel("Mã thẻ thành viên:"));
+        editForm.add(tfCardId, "h 36!");
+        editForm.add(UiTheme.formLabel("Mã tài khoản:"));
+        editForm.add(tfUid, "h 36!");
+
+        editForm.add(UiTheme.formLabel("Họ và tên:"));
+        editForm.add(tfFullName, "h 36!");
+        editForm.add(UiTheme.formLabel("Email:"));
+        editForm.add(tfEmail, "h 36!");
+
+        editForm.add(UiTheme.formLabel("Số điện thoại:"));
+        editForm.add(tfPhone, "h 36!");
+        editForm.add(UiTheme.formLabel("Ngày sinh:"));
+        editForm.add(tfDob, "h 36!");
+
+        editForm.add(UiTheme.formLabel("Đội bóng:"));
+        editForm.add(tfTeam, "span 3, h 36!");
+
+        // Hàm đồng bộ dữ liệu vào bảng VIEW và form EDIT
+        Runnable syncDialogViews = () -> {
+            CardModels.MemberInfo m = loadedInfo[0];
+            dlg.setTitle("Hồ sơ thành viên — " + safeFieldValue(m.fullName, row.uid));
+
+            dlgTableModel.setRowCount(0);
+            dlgTableModel.addRow(new Object[] { "Mã thẻ thành viên", safeFieldValue(m.cardId, "Chưa cấp thẻ") });
+            dlgTableModel.addRow(new Object[] { "Mã tài khoản", safeFieldValue(m.firebaseUid, "---") });
+            dlgTableModel.addRow(new Object[] { "Họ và tên", safeFieldValue(m.fullName, "---") });
+            dlgTableModel.addRow(new Object[] { "Email", safeFieldValue(row.email, "---") });
+            dlgTableModel.addRow(new Object[] { "Số điện thoại", safeFieldValue(m.phoneNumber, "---") });
+            dlgTableModel.addRow(new Object[] { "Ngày sinh", safeFieldValue(m.dateOfBirth, "---") });
+            dlgTableModel.addRow(new Object[] { "Đội bóng", safeFieldValue(m.teamName, "---") });
+            dlgTableModel.addRow(new Object[] { "Trạng thái thẻ", row.getStatusLabel() });
+            dlgTableModel.addRow(new Object[] { "Hạng thành viên", "Hạng " + row.getTierDisplay() });
+            dlgTableModel.addRow(new Object[] { "Số dư ví thẻ", vndFormat.format(row.balance) + " VND" });
+            dlgTableModel.addRow(new Object[] { "Điểm tích lũy", row.loyaltyPoints + " điểm" });
+
+            if (currentAvatar[0] != null && currentAvatar[0].length > 0) {
+                String avLabel = String.format(Locale.US, "Trên thẻ (%.1f KB)", currentAvatar[0].length / 1024.0);
+                dlgViewAvatar.setAvatarBytes(currentAvatar[0]);
+                dlgEditAvatar.setAvatarBytes(currentAvatar[0]);
+                lblDlgViewAvatar.setText(avLabel);
+                lblDlgEditAvatar.setText(avLabel);
+            } else {
+                dlgViewAvatar.clearAvatar();
+                dlgEditAvatar.clearAvatar();
+                lblDlgViewAvatar.setText(hasLocalCard ? "Chưa có ảnh" : "Chưa có thẻ cục bộ");
+                lblDlgEditAvatar.setText(hasLocalCard ? "Chưa có ảnh" : "Cấp thẻ để lưu ảnh");
+            }
+
+            tfCardId.setText(safeFieldValue(m.cardId, ""));
+            tfUid.setText(safeFieldValue(m.firebaseUid, ""));
+            tfEmail.setText(safeFieldValue(row.email, ""));
+            tfFullName.setText(safeFieldValue(m.fullName, ""));
+            tfPhone.setText(safeFieldValue(m.phoneNumber, ""));
+            tfDob.setText(safeFieldValue(m.dateOfBirth, ""));
+            tfTeam.setText(safeFieldValue(m.teamName, ""));
+        };
+        syncDialogViews.run();
+
+        // Nút thao tác ở màn VIEW
+        JButton btnDlgReload = UiTheme.secondaryButton("Đọc lại từ thẻ", UiTheme.IconType.DOWNLOAD);
+        btnDlgReload.setEnabled(hasLocalCard);
+        btnDlgReload.addActionListener(e -> {
+            loadFromSources.run();
+            syncDialogViews.run();
+            applyAdminFilter();
+            JOptionPane.showMessageDialog(dlg, "Đã đọc lại thông tin mới nhất từ thẻ thành công!",
+                    "Thông báo", JOptionPane.INFORMATION_MESSAGE);
+        });
+
+        JButton btnDlgEdit = UiTheme.infoButton("Sửa thông tin", UiTheme.IconType.EDIT);
+        btnDlgEdit.addActionListener(e -> {
+            pendingAvatar[0] = currentAvatar[0];
+            avatarModified[0] = false;
+            syncDialogViews.run();
+            dlgCards.show(root, "EDIT");
+            SwingUtilities.invokeLater(tfFullName::requestFocusInWindow);
+        });
+
+        JButton btnDlgClose = UiTheme.secondaryButton("Đóng", null);
+        btnDlgClose.addActionListener(e -> dlg.dispose());
+
+        viewContent.add(dlgViewAvatarCol, "aligny top");
+        viewContent.add(spDetail, "grow, wrap");
+        viewContent.add(btnDlgReload, "span 2, split 3, alignx left, gaptop 4, gapright 8, h 36!");
+        viewContent.add(btnDlgEdit, "gapright 8, h 36!");
+        viewContent.add(btnDlgClose, "h 36!");
+
+        UiTheme.RoundedPanel viewCard = UiTheme.createSectionCard(
+                "Thông tin chi tiết thành viên",
+                hasLocalCard
+                        ? "Dữ liệu cá nhân, ảnh và ví thẻ được đọc từ chip thẻ & hệ thống quản trị"
+                        : "Tài khoản chưa có file thẻ cục bộ — hiển thị hồ sơ quản trị từ hệ thống",
+                UiTheme.IconType.USER, viewContent);
+
+        // Nút thao tác ở màn EDIT
+        JButton btnDlgSave = UiTheme.primaryButton("Lưu", UiTheme.IconType.SAVE);
+        btnDlgSave.addActionListener(e -> {
+            try {
+                String fullName = tfFullName.getText().trim();
+                if (fullName.isEmpty()) {
+                    throw new SmartCardService.CardException("Họ và tên không được để trống!", 0x6A80);
+                }
+                CardModels.MemberInfo updated = new CardModels.MemberInfo(
+                        loadedInfo[0].cardId,
+                        loadedInfo[0].firebaseUid,
+                        fullName,
+                        tfPhone.getText().trim(),
+                        tfDob.getText().trim(),
+                        tfTeam.getText().trim()
+                );
+                SmartCardService.validatePersonalInfo(updated);
+
+                if (hasLocalCard) {
+                    boolean isCurrentPosCard = false;
+                    if (cardService.isCardInserted()) {
+                        try {
+                            String activeId = cardService.getCardId();
+                            isCurrentPosCard = activeId != null && activeId.equalsIgnoreCase(row.cardId);
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    if (isCurrentPosCard) {
+                        cardService.adminUpdateInsertedCardProfile(updated, pendingAvatar[0], avatarModified[0]);
+                        currentMember = updated;
+                        if (cardService.isPinVerifiedSession()) {
+                            syncEditFieldsFromCurrentMember();
+                            lblVisualCardId.setText("ID: " + updated.cardId);
+                            lblVisualHolder.setText(updated.fullName);
+                            lblVisualHolder.setForeground(Color.WHITE);
+                            if (avatarModified[0]) {
+                                applyLoadedAvatarToViews(pendingAvatar[0]);
+                            }
+                            refreshCardSummary();
+                            refreshMemberInfoTable();
+                        }
+                    } else {
+                        CardModels.CardSummary s = SmartCardService.adminSaveProfileToDisk(
+                                cardFile, updated, pendingAvatar[0], avatarModified[0]);
+                        if (s != null) {
+                            row.balance = s.balance;
+                            row.loyaltyPoints = s.loyaltyPoints;
+                            row.totalSpent = s.totalSpent;
+                            row.memberTier = s.getTierKey();
+                        }
+                    }
+                }
+
+                if (firebaseService.isConnected()) {
+                    firebaseService.updateUserProfile(
+                            row.uid, updated.fullName, updated.phoneNumber, updated.dateOfBirth, updated.teamName);
+                }
+
+                row.displayName = updated.fullName;
+                row.phoneNumber = updated.phoneNumber;
+                row.dateOfBirth = updated.dateOfBirth;
+                row.teamName = updated.teamName;
+                loadedInfo[0] = updated;
+                if (avatarModified[0]) {
+                    currentAvatar[0] = pendingAvatar[0];
+                    avatarModified[0] = false;
+                }
+
+                applyAdminFilter();
+                syncDialogViews.run();
+                dlgCards.show(root, "VIEW");
+                JOptionPane.showMessageDialog(dlg,
+                        hasLocalCard
+                                ? "Đã lưu thông tin & ảnh thành viên lên thẻ và hệ thống thành công!"
+                                : "Đã lưu thông tin thành viên lên hệ thống thành công!",
+                        "Thành công", JOptionPane.INFORMATION_MESSAGE);
+            } catch (Exception ex) {
+                JOptionPane.showMessageDialog(dlg, ex.getMessage(), "Thông báo", JOptionPane.ERROR_MESSAGE);
+            }
+        });
+
+        JButton btnDlgCancel = UiTheme.secondaryButton("Hủy", null);
+        btnDlgCancel.addActionListener(e -> {
+            pendingAvatar[0] = currentAvatar[0];
+            avatarModified[0] = false;
+            syncDialogViews.run();
+            dlgCards.show(root, "VIEW");
+        });
+
+        editForm.add(btnDlgSave, "span 4, split 2, alignx left, gaptop 10, gapright 10, h 38!");
+        editForm.add(btnDlgCancel, "h 38!");
+
+        editContent.add(dlgEditAvatarCol, "aligny top");
+        editContent.add(editForm, "growx");
+
+        UiTheme.RoundedPanel editCard = UiTheme.createSectionCard(
+                "Chỉnh sửa thông tin thành viên",
+                hasLocalCard
+                        ? "Cập nhật ảnh đại diện và hồ sơ cá nhân, sau đó bấm Lưu để mã hóa lên thẻ & đồng bộ máy chủ"
+                        : "Cập nhật hồ sơ cá nhân và bấm Lưu để đồng bộ lên máy chủ",
+                UiTheme.IconType.EDIT, editContent);
+
+        root.add(viewCard, "VIEW");
+        root.add(editCard, "EDIT");
+        dlgCards.show(root, "VIEW");
+
+        dlg.setContentPane(root);
+        return dlg;
+    }
+
     private void onAdminLoadSelectedCardToPos() {
         List<CardModels.AdminUserCardRow> selected = getSelectedAdminRows();
         if (selected.isEmpty() || !selected.get(0).hasCard()) {
@@ -2183,6 +2910,13 @@ public class MainFrame extends JFrame {
     private void setAdminMode(boolean enableAdmin) {
         this.isAdminMode = enableAdmin;
         int adminIdx = mainTabs.indexOfComponent(adminTabPanel);
+        if (memberSearchCard != null) {
+            memberSearchCard.setVisible(enableAdmin);
+        }
+        if (txtCardId != null) {
+            txtCardId.setEditable(enableAdmin);
+            txtCardId.setBackground(enableAdmin ? Color.WHITE : UiTheme.BG_SUBTLE);
+        }
         if (enableAdmin) {
             if (adminIdx < 0) {
                 mainTabs.addTab("Quản trị",
@@ -2202,6 +2936,11 @@ public class MainFrame extends JFrame {
                 mainTabs.removeTabAt(adminIdx);
             }
             if (changePukCard != null) changePukCard.setVisible(false);
+            if (txtSearchFirebaseUser != null) txtSearchFirebaseUser.setText("");
+            if (!cardService.isPinVerifiedSession()) {
+                syncEditFieldsFromCurrentMember();
+                showMemberCardState(MEMBER_STATE_LOCKED);
+            }
             btnAdminAuth.setText("Đăng nhập Admin");
             btnAdminAuth.setIcon(new UiTheme.VectorIcon(UiTheme.IconType.SHIELD, 15, UiTheme.TEXT_SECONDARY));
             btnAdminAuth.putClientProperty("FlatLaf.style",
@@ -2424,8 +3163,14 @@ public class MainFrame extends JFrame {
                 txTableModel.setRowCount(0);
                 bookingTableModel.setRowCount(0);
                 loadedBookings.clear();
+                memberTableLoaded = false;
                 if (cardAvatarView != null) cardAvatarView.clearAvatar();
-                setMemberProfileVisible(false);
+                if (viewAvatarView != null) viewAvatarView.clearAvatar();
+                if (lblViewAvatarInfo != null) lblViewAvatarInfo.setText("Chưa đọc từ thẻ");
+                if (memberInfoTableModel != null) memberInfoTableModel.setRowCount(0);
+                updateViewTableStatus();
+                updateLockedStatePrompt();
+                showMemberCardState(MEMBER_STATE_LOCKED);
                 return;
             }
 
@@ -2434,6 +3179,7 @@ public class MainFrame extends JFrame {
             lblVisualSpent.setText("Tổng chi tiêu: " + vndFormat.format(s.totalSpent) + " VND");
             lblVisualTier.setText("Hạng " + s.getTierName());
             updateTierProgress(s.totalSpent);
+            refreshMemberInfoTable();
 
             List<CardModels.CardTxRecord> history = cardService.getOnCardTxHistory();
             txTableModel.setRowCount(0);
@@ -2512,6 +3258,7 @@ public class MainFrame extends JFrame {
         } else {
             lblPinStatus.updateState("Chưa nhập PIN", UiTheme.RED_BG, UiTheme.RED, UiTheme.RED_TEXT);
         }
+        updateLockedStatePrompt();
     }
 
     private void updateFirebaseBadge() {

@@ -366,6 +366,101 @@ public class SmartCardService {
     }
 
     /**
+     * Ho so the chi tiet (thong tin ca nhan, anh dai dien, tom tat vi the) danh cho Quan tri vien.
+     */
+    public static class AdminCardProfile {
+        public CardModels.MemberInfo memberInfo;
+        public byte[] avatarBytes;
+        public CardModels.CardSummary summary;
+    }
+
+    /**
+     * Quan tri Admin: Doc & giai ma thong tin ca nhan, anh dai dien va tom tat vi the tu file EEPROM tren o cung.
+     */
+    public static AdminCardProfile adminReadProfileFromDisk(Path eepromPath) {
+        if (eepromPath == null || !Files.isRegularFile(eepromPath)) {
+            return null;
+        }
+        try {
+            SmartCardService svc = new SmartCardService();
+            svc.setStoragePath(eepromPath);
+            svc.insertOrReinsertCard();
+            Applet app = svc.simulatorRuntime.resolveApplet(svc.appletAID);
+            if (!(app instanceof FootballMemberApplet)) {
+                svc.ejectCard();
+                return null;
+            }
+            FootballMemberApplet fma = (FootballMemberApplet) app;
+            byte[] plainInfo = fma.adminDecryptPersonalInfo();
+            byte[] plainAvatar = fma.adminDecryptAvatar();
+            AdminCardProfile profile = new AdminCardProfile();
+            profile.memberInfo = (plainInfo != null && plainInfo.length > 0)
+                    ? CardModels.MemberInfo.deserialize(new String(plainInfo, StandardCharsets.UTF_8))
+                    : new CardModels.MemberInfo();
+            if (profile.memberInfo.cardId == null || profile.memberInfo.cardId.isEmpty()) {
+                profile.memberInfo.cardId = svc.getCardId();
+            }
+            profile.avatarBytes = (plainAvatar != null && plainAvatar.length > 0) ? plainAvatar : null;
+            profile.summary = svc.getSummary();
+            svc.ejectCard();
+            return profile;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * Quan tri Admin: Cap nhat thong tin ca nhan (va tuy chon anh dai dien) ma hoa AES-128 truc tiep vao file EEPROM tren o cung.
+     * Giu nguyen ma PIN, PUK, so du, diem, lich su giao dich va cap khoa RSA cua the.
+     */
+    public static CardModels.CardSummary adminSaveProfileToDisk(
+            Path eepromPath, CardModels.MemberInfo info, byte[] avatarBytes, boolean updateAvatar) throws CardException {
+        if (eepromPath == null || !Files.isRegularFile(eepromPath)) {
+            throw new CardException("Không tìm thấy file EEPROM của thẻ để cập nhật!", 0x6A82);
+        }
+        validatePersonalInfo(info);
+        if (info.fullName == null || info.fullName.trim().isEmpty()) {
+            throw new CardException("Họ và tên không được để trống!", 0x6A80);
+        }
+        SmartCardService svc = new SmartCardService();
+        svc.setStoragePath(eepromPath);
+        svc.insertOrReinsertCard();
+        try {
+            svc.adminUpdateInsertedCardProfile(info, avatarBytes, updateAvatar);
+            return svc.getSummary();
+        } finally {
+            svc.ejectCard();
+        }
+    }
+
+    /**
+     * Quan tri Admin: Cap nhat ho so ma hoa AES truc tiep len the dang cam tren dau doc POS hien tai va luu ra o cung.
+     */
+    public void adminUpdateInsertedCardProfile(
+            CardModels.MemberInfo info, byte[] avatarBytes, boolean updateAvatar) throws CardException {
+        requireCard();
+        validatePersonalInfo(info);
+        if (info.fullName == null || info.fullName.trim().isEmpty()) {
+            throw new CardException("Họ và tên không được để trống!", 0x6A80);
+        }
+        byte[] infoBytes = info.serialize().getBytes(StandardCharsets.UTF_8);
+        if (infoBytes.length > 224) {
+            throw new CardException("Thông tin cá nhân vượt quá dung lượng cho phép trên thẻ!", CardConstants.SW_DATA_TOO_LARGE & 0xFFFF);
+        }
+        if (updateAvatar && avatarBytes != null && avatarBytes.length > CardConstants.MAX_AVATAR_PLAIN_LEN) {
+            throw new CardException("Ảnh đại diện vượt quá dung lượng cho phép trên thẻ!", CardConstants.SW_DATA_TOO_LARGE & 0xFFFF);
+        }
+        Applet app = simulatorRuntime.resolveApplet(appletAID);
+        if (!(app instanceof FootballMemberApplet)) {
+            throw new CardException("Không thể truy cập applet thẻ hiện tại!", 0x6F00);
+        }
+        byte[] cardIdBytes = (info.cardId != null && !info.cardId.trim().isEmpty())
+                ? info.cardId.trim().getBytes(StandardCharsets.UTF_8) : null;
+        ((FootballMemberApplet) app).adminUpdateProfile(cardIdBytes, infoBytes, avatarBytes, updateAvatar);
+        persistEepromIfConfigured();
+    }
+
+    /**
      * Doc nhanh Card ID cong khai (khong can PIN) tu 1 file EEPROM tren o cung.
      */
     public static String readCardIdFromDisk(Path eepromPath) {

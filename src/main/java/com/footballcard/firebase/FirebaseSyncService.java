@@ -162,6 +162,8 @@ public class FirebaseSyncService {
                 row.email = safeString(d.getString("email"), "");
                 row.phoneNumber = safeString(d.getString("phoneNumber"), "");
                 row.dateOfBirth = safeString(d.getString("dateOfBirth"), "");
+                row.teamName = safeString(d.getString("teamName"), "");
+                row.avatarUrl = safeString(d.getString("avatarUrl"), "");
                 row.cardId = safeString(d.getString("cardId"), "");
 
                 String status = d.getString("cardStatus");
@@ -205,6 +207,26 @@ public class FirebaseSyncService {
         db.collection("users").document(uid).set(updates, SetOptions.merge()).get();
     }
 
+    /**
+     * Admin cap nhat ho so ca nhan nguoi dung (Ho ten, SDT, Ngay sinh, Doi bong) tren Firestore.
+     */
+    public void updateUserProfile(String uid, String fullName, String phoneNumber,
+                                  String dateOfBirth, String teamName) throws Exception {
+        if (!isConnected() || uid == null || uid.isEmpty() || uid.startsWith("local_") || uid.startsWith("demo_")) {
+            return;
+        }
+        Map<String, Object> updates = new HashMap<>();
+        if (fullName != null) {
+            updates.put("displayName", fullName.trim());
+            updates.put("fullName", fullName.trim());
+        }
+        if (phoneNumber != null) updates.put("phoneNumber", phoneNumber.trim());
+        if (dateOfBirth != null) updates.put("dateOfBirth", dateOfBirth.trim());
+        if (teamName != null) updates.put("teamName", teamName.trim());
+        updates.put("updatedAt", FieldValue.serverTimestamp());
+        db.collection("users").document(uid).set(updates, SetOptions.merge()).get();
+    }
+
     private static CardModels.AdminUserCardRow demoUser(String uid, String name, String email, String phone, String dob) {
         CardModels.AdminUserCardRow r = new CardModels.AdminUserCardRow();
         r.uid = uid;
@@ -212,6 +234,8 @@ public class FirebaseSyncService {
         r.email = email;
         r.phoneNumber = phone;
         r.dateOfBirth = dob;
+        r.teamName = "Thành viên Sân Bóng";
+        r.avatarUrl = "";
         r.cardId = "";
         r.cardStatus = "unissued";
         return r;

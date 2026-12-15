@@ -646,7 +646,7 @@ public final class UiTheme {
     // =========================================================================
 
     public enum IconType {
-        CARD, KEY, EJECT, CLOUD, REFRESH, USER, USERS, WALLET, CALENDAR, GIFT, SHIELD, LOCK, UNLOCK, SEARCH, TERMINAL, SAVE, DOWNLOAD, PLUS, IMAGE
+        CARD, KEY, EJECT, CLOUD, REFRESH, USER, USERS, WALLET, CALENDAR, GIFT, SHIELD, LOCK, UNLOCK, SEARCH, TERMINAL, SAVE, DOWNLOAD, PLUS, IMAGE, EDIT
     }
 
     public static class VectorIcon implements Icon {
@@ -786,6 +786,17 @@ public final class UiTheme {
                     g2.draw(new Line2D.Double(5, 8, 8, 11));
                     g2.draw(new Line2D.Double(11, 8, 8, 11));
                     g2.draw(new Line2D.Double(3, 13.5, 13, 13.5));
+                    break;
+                case EDIT:
+                    Path2D pen = new Path2D.Double();
+                    pen.moveTo(10.8, 2.4);
+                    pen.lineTo(13.6, 5.2);
+                    pen.lineTo(5.6, 13.2);
+                    pen.lineTo(2.4, 13.6);
+                    pen.lineTo(2.8, 10.4);
+                    pen.closePath();
+                    g2.draw(pen);
+                    g2.draw(new Line2D.Double(9.2, 4.0, 12.0, 6.8));
                     break;
             }
             g2.dispose();

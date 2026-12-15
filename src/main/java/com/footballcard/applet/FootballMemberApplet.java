@@ -960,6 +960,86 @@ public class FootballMemberApplet extends Applet {
         this.totalSpent = initialTotalSpent < 0 ? 0 : initialTotalSpent;
     }
 
+    /**
+     * Tang Quan tri Admin (jCardSim): Giai ma thong tin ca nhan tren EEPROM ma khong lam thay doi trang thai PIN/PUK.
+     */
+    public byte[] adminDecryptPersonalInfo() {
+        if (encryptedInfoLen <= 0 || plainInfoLen <= 0) {
+            return new byte[0];
+        }
+        byte[] decrypted = new byte[encryptedInfoLen];
+        aesCipher.init(aesKey, Cipher.MODE_DECRYPT, aesIv, (short) 0, AES_BLOCK_SIZE);
+        aesCipher.doFinal(encryptedPersonalInfo, (short) 0, encryptedInfoLen, decrypted, (short) 0);
+        byte[] out = new byte[plainInfoLen];
+        Util.arrayCopyNonAtomic(decrypted, (short) 0, out, (short) 0, plainInfoLen);
+        Util.arrayFillNonAtomic(decrypted, (short) 0, (short) decrypted.length, (byte) 0);
+        return out;
+    }
+
+    /**
+     * Tang Quan tri Admin (jCardSim): Giai ma anh dai dien tren EEPROM ma khong lam thay doi trang thai PIN/PUK.
+     */
+    public byte[] adminDecryptAvatar() {
+        if (encryptedAvatarLen <= 0 || plainAvatarLen <= 0) {
+            return new byte[0];
+        }
+        byte[] decrypted = new byte[encryptedAvatarLen];
+        aesCipher.init(aesKey, Cipher.MODE_DECRYPT, aesIv, (short) 0, AES_BLOCK_SIZE);
+        aesCipher.doFinal(encryptedAvatar, (short) 0, encryptedAvatarLen, decrypted, (short) 0);
+        byte[] out = new byte[plainAvatarLen];
+        Util.arrayCopyNonAtomic(decrypted, (short) 0, out, (short) 0, plainAvatarLen);
+        Util.arrayFillNonAtomic(decrypted, (short) 0, (short) decrypted.length, (byte) 0);
+        return out;
+    }
+
+    /**
+     * Tang Quan tri Admin (jCardSim): Cap nhat thong tin ca nhan (va tuy chon anh dai dien) ma hoa bang khoa AES cua chinh the,
+     * giu nguyen PIN, PUK, so du, diem, lich su giao dich va cap khoa RSA.
+     */
+    public void adminUpdateProfile(byte[] newCardIdBytes, byte[] plainInfoBytes,
+                                   byte[] plainAvatarBytes, boolean updateAvatar) {
+        if (newCardIdBytes != null && newCardIdBytes.length > 0) {
+            if (newCardIdBytes.length > MAX_CARD_ID_LEN) {
+                ISOException.throwIt(CardConstants.SW_DATA_TOO_LARGE);
+            }
+            Util.arrayFillNonAtomic(cardId, (short) 0, MAX_CARD_ID_LEN, (byte) 0);
+            Util.arrayCopyNonAtomic(newCardIdBytes, (short) 0, cardId, (short) 0, (short) newCardIdBytes.length);
+            cardIdLen = (short) newCardIdBytes.length;
+        }
+        if (plainInfoBytes != null && plainInfoBytes.length > 0) {
+            if (plainInfoBytes.length > MAX_INFO_PLAIN_LEN) {
+                ISOException.throwIt(CardConstants.SW_DATA_TOO_LARGE);
+            }
+            short len = (short) plainInfoBytes.length;
+            short paddedLen = (short) (((len + AES_BLOCK_SIZE - 1) / AES_BLOCK_SIZE) * AES_BLOCK_SIZE);
+            byte[] padded = new byte[paddedLen];
+            Util.arrayCopyNonAtomic(plainInfoBytes, (short) 0, padded, (short) 0, len);
+            aesCipher.init(aesKey, Cipher.MODE_ENCRYPT, aesIv, (short) 0, AES_BLOCK_SIZE);
+            encryptedInfoLen = aesCipher.doFinal(padded, (short) 0, paddedLen, encryptedPersonalInfo, (short) 0);
+            plainInfoLen = len;
+            Util.arrayFillNonAtomic(padded, (short) 0, paddedLen, (byte) 0);
+        }
+        if (updateAvatar) {
+            Util.arrayFillNonAtomic(encryptedAvatar, (short) 0, (short) encryptedAvatar.length, (byte) 0);
+            if (plainAvatarBytes == null || plainAvatarBytes.length == 0) {
+                encryptedAvatarLen = 0;
+                plainAvatarLen = 0;
+            } else {
+                if (plainAvatarBytes.length > CardConstants.MAX_AVATAR_PLAIN_LEN) {
+                    ISOException.throwIt(CardConstants.SW_DATA_TOO_LARGE);
+                }
+                short len = (short) plainAvatarBytes.length;
+                short paddedLen = (short) (((len + AES_BLOCK_SIZE - 1) / AES_BLOCK_SIZE) * AES_BLOCK_SIZE);
+                byte[] padded = new byte[paddedLen];
+                Util.arrayCopyNonAtomic(plainAvatarBytes, (short) 0, padded, (short) 0, len);
+                aesCipher.init(aesKey, Cipher.MODE_ENCRYPT, aesIv, (short) 0, AES_BLOCK_SIZE);
+                encryptedAvatarLen = aesCipher.doFinal(padded, (short) 0, paddedLen, encryptedAvatar, (short) 0);
+                plainAvatarLen = len;
+                Util.arrayFillNonAtomic(padded, (short) 0, paddedLen, (byte) 0);
+            }
+        }
+    }
+
     // =========================================================================
     // HELPER DOC / GHI INT 4-BYTE BIG-ENDIAN
     // =========================================================================

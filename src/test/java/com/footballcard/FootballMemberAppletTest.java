@@ -392,4 +392,53 @@ public class FootballMemberAppletTest {
             Files.deleteIfExists(tempFile);
         }
     }
+
+    @Test
+    void testAdminReadAndEditMemberProfilePreservesPinAndBalance() throws Exception {
+        Path tempDir = Files.createTempDirectory("footballcard-admin-edit-");
+        try {
+            Path cardPath = SmartCardService.getCardFilePath(tempDir, "FC-2026-0099");
+            CardModels.MemberInfo orig = new CardModels.MemberInfo(
+                    "FC-2026-0099", "uid_99", "Pham Van Cuong", "0912345678", "12/05/1998", "FC Cu");
+            SmartCardService.IssuedCardResult issued = SmartCardService.issueCardForUser(orig, "654321", 750_000, cardPath);
+
+            // Admin doc ho so truc tiep tu EEPROM (khong can PIN cua chu the)
+            SmartCardService.AdminCardProfile loaded = SmartCardService.adminReadProfileFromDisk(cardPath);
+            assertNotNull(loaded);
+            assertEquals("Pham Van Cuong", loaded.memberInfo.fullName);
+            assertEquals("FC Cu", loaded.memberInfo.teamName);
+            assertEquals(750_000, loaded.summary.balance);
+
+            // Admin sua thong tin + gan anh dai dien moi -> ma hoa AES luu vao the
+            BufferedImage img = new BufferedImage(120, 120, BufferedImage.TYPE_INT_RGB);
+            Graphics2D g2 = img.createGraphics();
+            g2.setColor(new Color(0x059669));
+            g2.fillRect(0, 0, 120, 120);
+            g2.dispose();
+            byte[] avatarBytes = SmartCardService.compressAvatar(img);
+
+            CardModels.MemberInfo edited = new CardModels.MemberInfo(
+                    "FC-2026-0099", "uid_99", "Pham Van Cuong (Moi)", "0987654321", "15/06/1999", "FC Moi");
+            SmartCardService.adminSaveProfileToDisk(cardPath, edited, avatarBytes, true);
+
+            // Chu the quet lai the -> van phai nhap dung PIN 654321, thay thong tin + anh moi & giu nguyen so du + RSA key
+            SmartCardService pos = new SmartCardService();
+            pos.switchCardFile(cardPath);
+            assertThrows(SmartCardService.CardException.class, pos::readPersonalInfo);
+            pos.verifyPin("654321");
+            CardModels.MemberInfo readByHolder = pos.readPersonalInfo();
+            assertEquals("Pham Van Cuong (Moi)", readByHolder.fullName);
+            assertEquals("0987654321", readByHolder.phoneNumber);
+            assertEquals("15/06/1999", readByHolder.dateOfBirth);
+            assertEquals("FC Moi", readByHolder.teamName);
+            assertArrayEquals(avatarBytes, pos.readAvatar());
+            assertEquals(750_000, pos.getSummary().balance);
+            assertEquals(issued.rsaPublicKeyBase64, pos.getCardRsaPublicKeyBase64());
+        } finally {
+            try (var s = Files.list(tempDir)) {
+                for (Path p : s.toList()) Files.deleteIfExists(p);
+            }
+            Files.deleteIfExists(tempDir);
+        }
+    }
 }
