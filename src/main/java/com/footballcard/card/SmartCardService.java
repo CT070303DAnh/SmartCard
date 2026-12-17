@@ -32,8 +32,10 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.KeyFactory;
 import java.security.PublicKey;
+import java.security.SecureRandom;
 import java.security.Signature;
 import java.security.spec.RSAPublicKeySpec;
+import java.security.spec.X509EncodedKeySpec;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
@@ -61,6 +63,9 @@ public class SmartCardService {
         }
     }
 
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+    public static final int SW_RSA_AUTH_FAILED = 0x6988;
+
     private PersistentSimulatorRuntime simulatorRuntime;
     private CardSimulator simulator;
     private AID appletAID;
@@ -69,9 +74,63 @@ public class SmartCardService {
     private Path storagePath;
     private Consumer<String> apduLogger;
 
+    // Trang thai xac thuc chu ky so RSA-1024 theo phien cam the
+    private PublicKey trustedSessionPublicKey;
+    private boolean verifiedWithServerKey;
+    private boolean rsaAuthenticatedSession;
+    private String lastVerifiedAction = "";
+    private String lastVerifiedSignatureBase64 = "";
+    private String lastVerifiedFingerprint = "";
+    private long lastVerifiedTimestampMs = 0L;
+    private int verifiedOperationCount = 0;
+    private Consumer<SignatureVerificationRecord> signatureAuditListener;
+
     public SmartCardService() {
         this.cardInserted = false;
         this.pinVerifiedSession = false;
+    }
+
+    public void setSignatureAuditListener(Consumer<SignatureVerificationRecord> listener) {
+        this.signatureAuditListener = listener;
+    }
+
+    public boolean isRsaAuthenticatedSession() {
+        return rsaAuthenticatedSession;
+    }
+
+    public boolean isVerifiedWithServerKey() {
+        return verifiedWithServerKey;
+    }
+
+    public String getLastVerifiedAction() {
+        return lastVerifiedAction;
+    }
+
+    public String getLastVerifiedSignatureBase64() {
+        return lastVerifiedSignatureBase64;
+    }
+
+    public String getLastVerifiedFingerprint() {
+        return lastVerifiedFingerprint;
+    }
+
+    public long getLastVerifiedTimestampMs() {
+        return lastVerifiedTimestampMs;
+    }
+
+    public int getVerifiedOperationCount() {
+        return verifiedOperationCount;
+    }
+
+    private void resetRsaSessionState() {
+        trustedSessionPublicKey = null;
+        verifiedWithServerKey = false;
+        rsaAuthenticatedSession = false;
+        lastVerifiedAction = "";
+        lastVerifiedSignatureBase64 = "";
+        lastVerifiedFingerprint = "";
+        lastVerifiedTimestampMs = 0L;
+        verifiedOperationCount = 0;
     }
 
     public void setStoragePath(Path storagePath) {
@@ -103,6 +162,7 @@ public class SmartCardService {
         simulator.selectApplet(appletAID);
         cardInserted = true;
         pinVerifiedSession = false;
+        resetRsaSessionState();
         persistEepromIfConfigured();
         log("THẺ ẢO MỚI ĐÃ ĐƯỢC CÀI ĐẶT & CHỌN APPLET (AID: " + toHex(CardConstants.APPLET_AID_BYTES) + ")");
     }
@@ -126,6 +186,7 @@ public class SmartCardService {
             simulator.selectApplet(appletAID);
             cardInserted = true;
             pinVerifiedSession = false;
+            resetRsaSessionState();
             log("ĐÃ ĐƯA LẠI THẺ ẢO VÀO ĐẦU ĐỌC (GIỮ NGUYÊN DỮ LIỆU & MÃ PIN HIỆN TẠI).");
             return false;
         }
@@ -143,6 +204,7 @@ public class SmartCardService {
                 simulator.selectApplet(appletAID);
                 cardInserted = true;
                 pinVerifiedSession = false;
+                resetRsaSessionState();
                 log("ĐÃ NẠP THẺ ẢO TỪ FILE EEPROM: " + storagePath.toAbsolutePath());
                 return false;
             } catch (Exception ex) {
@@ -169,6 +231,7 @@ public class SmartCardService {
         persistEepromIfConfigured();
         cardInserted = false;
         pinVerifiedSession = false;
+        resetRsaSessionState();
         if (simulator != null) {
             simulator.reset();
         }
@@ -613,6 +676,9 @@ public class SmartCardService {
     public void changePin(String newPin) throws CardException {
         requireCard();
         validatePinFormat(newPin, "Mã PIN mới");
+        if (pinVerifiedSession) {
+            verifyOperationSignature("CHANGE_PIN", "Đổi mã PIN", "");
+        }
         byte[] data = newPin.getBytes(StandardCharsets.US_ASCII);
         ResponseAPDU resp = send(CardConstants.INS_CHANGE_PIN, 0x00, 0x00, data);
         checkSW(resp, "Đổi mã PIN thất bại");
@@ -641,6 +707,9 @@ public class SmartCardService {
         validatePukFormat(newPuk, "Mã PUK mới");
         if (newPuk.equals(oldPuk)) {
             throw new CardException("Mã PUK mới phải khác mã PUK hiện tại!", 0x6A80);
+        }
+        if (!getSummary().locked) {
+            verifyOperationSignature("CHANGE_PUK", "Đổi mã PUK", "");
         }
         byte[] oldPukBytes = oldPuk.getBytes(StandardCharsets.US_ASCII);
         byte[] newPukBytes = newPuk.getBytes(StandardCharsets.US_ASCII);
@@ -772,6 +841,9 @@ public class SmartCardService {
     public void savePersonalInfo(CardModels.MemberInfo info) throws CardException {
         requireCard();
         validatePersonalInfo(info);
+        if (pinVerifiedSession) {
+            verifyOperationSignature("SAVE_INFO", "Lưu thông tin chủ thẻ", info.cardId);
+        }
         writePersonalInfoPayload(info);
     }
 
@@ -787,6 +859,9 @@ public class SmartCardService {
 
     public CardModels.MemberInfo readPersonalInfo() throws CardException {
         requireCard();
+        if (pinVerifiedSession) {
+            verifyOperationSignature("READ_INFO", "Đọc thông tin từ thẻ", "");
+        }
         ResponseAPDU resp = send(CardConstants.INS_GET_PERSONAL_INFO, 0x00, 0x00, null);
         checkSW(resp, "Doc & giai ma thong tin ca nhan that bai");
         String raw = new String(resp.getData(), StandardCharsets.UTF_8);
@@ -809,22 +884,26 @@ public class SmartCardService {
      */
     public void saveAvatar(byte[] jpegBytes) throws CardException {
         requireCard();
-        if (jpegBytes == null || jpegBytes.length == 0) {
+        int avatarLen = (jpegBytes == null) ? 0 : jpegBytes.length;
+        if (avatarLen > CardConstants.MAX_AVATAR_PLAIN_LEN) {
+            throw new CardException(
+                    "Dung lượng ảnh sau nén (" + avatarLen + " bytes) vượt quá giới hạn EEPROM thẻ ("
+                            + CardConstants.MAX_AVATAR_PLAIN_LEN + " bytes)!",
+                    CardConstants.SW_DATA_TOO_LARGE & 0xFFFF);
+        }
+        if (pinVerifiedSession) {
+            verifyOperationSignature("SAVE_AVATAR", avatarLen == 0 ? "Xóa ảnh chủ thẻ" : "Lưu ảnh chủ thẻ", "len=" + avatarLen);
+        }
+        if (avatarLen == 0) {
             ResponseAPDU resp = send(CardConstants.INS_SET_AVATAR_CHUNK, 0x00, 0x01, null);
             checkSW(resp, "Xoa anh dai dien that bai");
             return;
         }
-        if (jpegBytes.length > CardConstants.MAX_AVATAR_PLAIN_LEN) {
-            throw new CardException(
-                    "Dung lượng ảnh sau nén (" + jpegBytes.length + " bytes) vượt quá giới hạn EEPROM thẻ ("
-                            + CardConstants.MAX_AVATAR_PLAIN_LEN + " bytes)!",
-                    CardConstants.SW_DATA_TOO_LARGE & 0xFFFF);
-        }
         int chunkSize = CardConstants.AVATAR_CHUNK_SIZE;
-        int totalChunks = (jpegBytes.length + chunkSize - 1) / chunkSize;
+        int totalChunks = (avatarLen + chunkSize - 1) / chunkSize;
         for (int i = 0; i < totalChunks; i++) {
             int start = i * chunkSize;
-            int end = Math.min(start + chunkSize, jpegBytes.length);
+            int end = Math.min(start + chunkSize, avatarLen);
             byte[] slice = Arrays.copyOfRange(jpegBytes, start, end);
             int flags = (i == totalChunks - 1) ? 0x01 : 0x00;
             ResponseAPDU resp = send(CardConstants.INS_SET_AVATAR_CHUNK, i, flags, slice);
@@ -838,6 +917,9 @@ public class SmartCardService {
      */
     public byte[] readAvatar() throws CardException {
         requireCard();
+        if (pinVerifiedSession) {
+            verifyOperationSignature("READ_AVATAR", "Đọc ảnh chủ thẻ", "");
+        }
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         int maxChunks = (CardConstants.MAX_AVATAR_PLAIN_LEN / CardConstants.AVATAR_CHUNK_SIZE) + 2;
         for (int i = 0; i < maxChunks; i++) {
@@ -961,6 +1043,9 @@ public class SmartCardService {
 
     public void topUp(int amountVnd) throws CardException {
         requireCard();
+        if (pinVerifiedSession) {
+            verifyOperationSignature("TOP_UP", "Nạp tiền (" + amountVnd + " VND)", String.valueOf(amountVnd));
+        }
         byte[] payload = packAmountAndNow(amountVnd);
         ResponseAPDU resp = send(CardConstants.INS_TOP_UP, 0x00, 0x00, payload);
         checkSW(resp, "Nap tien that bai");
@@ -968,6 +1053,12 @@ public class SmartCardService {
 
     public CardModels.PayResult pay(int amountVnd, byte txType, String referenceId) throws CardException {
         requireCard();
+        String opCode = (txType == CardConstants.TX_PAY_BOOKING) ? "PAY_BOOKING" : "PAY_SERVICE";
+        String opLabel = (txType == CardConstants.TX_PAY_BOOKING) ? "Thanh toán đặt sân" : "Thanh toán dịch vụ";
+        SignatureVerificationRecord sigRec = null;
+        if (pinVerifiedSession) {
+            sigRec = verifyOperationSignature(opCode, opLabel, (referenceId == null ? "" : referenceId) + "|" + amountVnd);
+        }
         byte[] payload = packAmountAndNow(amountVnd);
         ResponseAPDU resp = send(CardConstants.INS_PAY, txType & 0xFF, 0x00, payload);
         checkSW(resp, "Thanh toan that bai");
@@ -976,16 +1067,18 @@ public class SmartCardService {
         CardModels.PayResult result = new CardModels.PayResult();
         result.earnedPoints = bb.getInt();
         result.newBalance = bb.getInt();
-
-        // Ky so giao dich bang khoa RSA tren the
-        String txChallenge = "PAY|" + referenceId + "|" + amountVnd + "|" + (System.currentTimeMillis() / 1000L);
-        byte[] sig = signChallenge(txChallenge.getBytes(StandardCharsets.UTF_8));
-        result.rsaSignatureBase64 = Base64.getEncoder().encodeToString(sig);
+        if (sigRec == null) {
+            sigRec = verifyOperationSignature(opCode, opLabel, (referenceId == null ? "" : referenceId) + "|" + amountVnd);
+        }
+        result.rsaSignatureBase64 = sigRec.signatureBase64;
         return result;
     }
 
     public int redeemReward(int pointsCost) throws CardException {
         requireCard();
+        if (pinVerifiedSession) {
+            verifyOperationSignature("REDEEM_REWARD", "Đổi quà (" + pointsCost + " điểm)", String.valueOf(pointsCost));
+        }
         byte[] payload = packAmountAndNow(pointsCost);
         ResponseAPDU resp = send(CardConstants.INS_REDEEM_REWARD, 0x00, 0x00, payload);
         checkSW(resp, "Doi qua that bai");
@@ -1064,17 +1157,185 @@ public class SmartCardService {
         return resp.getData();
     }
 
-    public boolean verifyCardAuthenticity() throws CardException {
-        PublicKey pubKey = getCardRsaPublicKey();
-        byte[] challenge = ("CHALLENGE-" + System.nanoTime()).getBytes(StandardCharsets.UTF_8);
-        byte[] sigBytes = signChallenge(challenge);
+    public static PublicKey decodePublicKeyBase64(String base64X509) throws CardException {
+        if (base64X509 == null || base64X509.trim().isEmpty()) {
+            throw new CardException("Khóa công khai RSA rỗng!", SW_RSA_AUTH_FAILED);
+        }
+        try {
+            byte[] encoded = Base64.getDecoder().decode(base64X509.trim());
+            return KeyFactory.getInstance("RSA").generatePublic(new X509EncodedKeySpec(encoded));
+        } catch (Exception e) {
+            throw new CardException("Khóa công khai RSA đăng ký trên hệ thống không hợp lệ: " + e.getMessage(), SW_RSA_AUTH_FAILED);
+        }
+    }
+
+    /**
+     * Xac thuc ky so RSA-1024 ngay khi cam the (Challenge-Response voi SecureRandom nonce).
+     * Neu co khoa cong khai da dang ky tren may chu (expectedServerPubKeyBase64), bat buoc khoa tren the
+     * phai khop tuyet doi voi khoa he thong va ky thanh cong challenge de chong gia mao / nhan ban the.
+     */
+    public SignatureVerificationRecord authenticateCardOnInsert(String expectedServerPubKeyBase64) throws CardException {
+        requireCard();
+        PublicKey cardPubKey = getCardRsaPublicKey();
+        PublicKey verifyKey = cardPubKey;
+        boolean withServerKey = false;
+
+        if (expectedServerPubKeyBase64 != null && !expectedServerPubKeyBase64.trim().isEmpty()) {
+            PublicKey serverPubKey = decodePublicKeyBase64(expectedServerPubKeyBase64);
+            if (!Arrays.equals(cardPubKey.getEncoded(), serverPubKey.getEncoded())) {
+                rsaAuthenticatedSession = false;
+                trustedSessionPublicKey = null;
+                throw new CardException(
+                        "CẢNH BÁO GIẢ MẠO THẺ: Khóa công khai RSA trên thẻ KHÔNG khớp với khóa đã đăng ký trên hệ thống!",
+                        SW_RSA_AUTH_FAILED);
+            }
+            verifyKey = serverPubKey;
+            withServerKey = true;
+        }
+
+        String cid = "";
+        try {
+            cid = getCardId();
+        } catch (Exception ignored) {
+        }
+        SignatureVerificationRecord rec = executeSignedChallenge(verifyKey, "CARD_INSERT", "Xác thực thẻ khi cắm", cid, withServerKey);
+        this.trustedSessionPublicKey = verifyKey;
+        this.verifiedWithServerKey = withServerKey;
+        this.rsaAuthenticatedSession = true;
+        return rec;
+    }
+
+    /**
+     * Doi chieu & ghim khoa cong khai tu may chu (goi sau khi biet UID cua chu the).
+     */
+    public SignatureVerificationRecord pinTrustedServerPublicKey(String expectedServerPubKeyBase64) throws CardException {
+        if (expectedServerPubKeyBase64 == null || expectedServerPubKeyBase64.trim().isEmpty()) {
+            return null;
+        }
+        return authenticateCardOnInsert(expectedServerPubKeyBase64);
+    }
+
+    /**
+     * Xac thuc ky so RSA-1024 truoc moi thao tac tren the (nap tien, dich vu, luu/doc thong tin, doi qua, doi PIN/PUK...).
+     * Doi chieu khoa cong khai hien tai voi khoa da ghim trong phien va xac minh chu ky challenge moi nhat.
+     */
+    public SignatureVerificationRecord verifyOperationSignature(
+            String actionCode, String actionLabel, String payloadDetail) throws CardException {
+        requireCard();
+        PublicKey cardPubKey = getCardRsaPublicKey();
+        PublicKey verifyKey = cardPubKey;
+
+        if (trustedSessionPublicKey != null) {
+            if (!Arrays.equals(cardPubKey.getEncoded(), trustedSessionPublicKey.getEncoded())) {
+                rsaAuthenticatedSession = false;
+                throw new CardException(
+                        "CẢNH BÁO GIẢ MẠO: Khóa công khai RSA của thẻ không khớp với phiên đã xác thực! Thao tác '"
+                                + actionLabel + "' đã bị chặn.",
+                        SW_RSA_AUTH_FAILED);
+            }
+            verifyKey = trustedSessionPublicKey;
+        } else {
+            trustedSessionPublicKey = cardPubKey;
+        }
+
+        return executeSignedChallenge(verifyKey, actionCode, actionLabel, payloadDetail, verifiedWithServerKey);
+    }
+
+    private SignatureVerificationRecord executeSignedChallenge(
+            PublicKey verifyKey, String actionCode, String actionLabel, String payloadDetail, boolean withServerKey)
+            throws CardException {
+        byte[] nonce = new byte[16];
+        SECURE_RANDOM.nextBytes(nonce);
+        String detail = (payloadDetail == null) ? "" : payloadDetail.trim();
+        if (detail.length() > 36) {
+            detail = detail.substring(0, 36);
+        }
+        String rawChallenge = "OP|" + actionCode + "|" + detail + "|" + (System.currentTimeMillis() / 1000L)
+                + "|" + toCompactHex(nonce);
+        byte[] challengeBytes = rawChallenge.getBytes(StandardCharsets.UTF_8);
+        if (challengeBytes.length > 120) {
+            challengeBytes = Arrays.copyOf(challengeBytes, 120);
+        }
+
+        byte[] sigBytes = signChallenge(challengeBytes);
+        boolean valid;
         try {
             Signature verifier = Signature.getInstance("SHA1withRSA");
-            verifier.initVerify(pubKey);
-            verifier.update(challenge);
-            return verifier.verify(sigBytes);
+            verifier.initVerify(verifyKey);
+            verifier.update(challengeBytes);
+            valid = verifier.verify(sigBytes);
         } catch (Exception e) {
-            throw new CardException("Loi xac minh chu ky RSA: " + e.getMessage(), 0x6F00);
+            rsaAuthenticatedSession = false;
+            throw new CardException("Lỗi xác minh chữ ký số RSA: " + e.getMessage(), SW_RSA_AUTH_FAILED);
+        }
+
+        if (!valid) {
+            rsaAuthenticatedSession = false;
+            throw new CardException(
+                    "Xác thực chữ ký số RSA THẤT BẠI cho thao tác '" + actionLabel + "'! Thẻ có dấu hiệu bị giả mạo.",
+                    SW_RSA_AUTH_FAILED);
+        }
+
+        String sigBase64 = Base64.getEncoder().encodeToString(sigBytes);
+        String fp = formatSignatureFingerprint(sigBytes);
+        long nowMs = System.currentTimeMillis();
+
+        this.rsaAuthenticatedSession = true;
+        this.lastVerifiedAction = actionLabel;
+        this.lastVerifiedSignatureBase64 = sigBase64;
+        this.lastVerifiedFingerprint = fp;
+        this.lastVerifiedTimestampMs = nowMs;
+        this.verifiedOperationCount++;
+
+        SignatureVerificationRecord rec = new SignatureVerificationRecord(
+                actionCode, actionLabel, sigBase64, fp, withServerKey, nowMs, this.verifiedOperationCount);
+        log("[RSA VERIFIED #" + this.verifiedOperationCount + "] " + actionLabel + " | sig=" + fp);
+        if (signatureAuditListener != null) {
+            signatureAuditListener.accept(rec);
+        }
+        return rec;
+    }
+
+    public boolean verifyCardAuthenticity() throws CardException {
+        return authenticateCardOnInsert(null) != null;
+    }
+
+    private static String toCompactHex(byte[] bytes) {
+        StringBuilder sb = new StringBuilder(bytes.length * 2);
+        for (byte b : bytes) {
+            sb.append(String.format("%02X", b));
+        }
+        return sb.toString();
+    }
+
+    private static String formatSignatureFingerprint(byte[] sigBytes) {
+        if (sigBytes == null || sigBytes.length < 6) {
+            return "";
+        }
+        return String.format("%02X%02X%02X%02X...%02X%02X",
+                sigBytes[0], sigBytes[1], sigBytes[2], sigBytes[3],
+                sigBytes[sigBytes.length - 2], sigBytes[sigBytes.length - 1]);
+    }
+
+    public static class SignatureVerificationRecord {
+        public final String actionCode;
+        public final String actionLabel;
+        public final String signatureBase64;
+        public final String shortFingerprint;
+        public final boolean verifiedWithServerKey;
+        public final long timestampMs;
+        public final int sequenceNumber;
+
+        public SignatureVerificationRecord(
+                String actionCode, String actionLabel, String signatureBase64,
+                String shortFingerprint, boolean verifiedWithServerKey, long timestampMs, int sequenceNumber) {
+            this.actionCode = actionCode;
+            this.actionLabel = actionLabel;
+            this.signatureBase64 = signatureBase64;
+            this.shortFingerprint = shortFingerprint;
+            this.verifiedWithServerKey = verifiedWithServerKey;
+            this.timestampMs = timestampMs;
+            this.sequenceNumber = sequenceNumber;
         }
     }
 

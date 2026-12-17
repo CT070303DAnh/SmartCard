@@ -516,4 +516,64 @@ public class FootballMemberAppletTest {
             Files.deleteIfExists(tempDir);
         }
     }
+
+    @Test
+    void testRsaSignatureVerificationOnInsertAndEveryOperationAndRejectsFakeCard() throws Exception {
+        // 1. Ghi nhan lich su xac thuc ky so qua listener
+        List<String> auditedActions = new java.util.ArrayList<>();
+        card.setSignatureAuditListener(rec -> auditedActions.add(rec.actionCode));
+
+        // 2. Lay khoa cong khai da dang ky cua the that va xac thuc khi cam the
+        String genuinePubKey = card.getCardRsaPublicKeyBase64();
+        SmartCardService.SignatureVerificationRecord insertRec = card.authenticateCardOnInsert(genuinePubKey);
+        assertNotNull(insertRec);
+        assertTrue(card.isRsaAuthenticatedSession());
+        assertTrue(card.isVerifiedWithServerKey());
+        assertEquals(1, card.getVerifiedOperationCount());
+
+        // 3. Thuc hien moi thao tac tren the -> moi thao tac deu tu dong ky so & xac minh RSA
+        card.verifyPin("123456");
+        card.savePersonalInfo(new CardModels.MemberInfo(
+                "FC-2026-0777", "uid_rsa", "Nguyen RSA", "0912345678", "10/10/1999", "FC Bao Mat"));
+        card.readPersonalInfo();
+
+        BufferedImage img = new BufferedImage(100, 100, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g2 = img.createGraphics();
+        g2.setColor(new Color(0x2563EB));
+        g2.fillRect(0, 0, 100, 100);
+        g2.dispose();
+        card.saveAvatar(SmartCardService.compressAvatar(img));
+        card.readAvatar();
+
+        card.topUp(1_000_000);
+        CardModels.PayResult paySrv = card.pay(200_000, CardConstants.TX_PAY_SERVICE, "SRV-1");
+        assertNotNull(paySrv.rsaSignatureBase64);
+        CardModels.PayResult payBk = card.pay(300_000, CardConstants.TX_PAY_BOOKING, "BK-1");
+        assertNotNull(payBk.rsaSignatureBase64);
+        card.redeemReward(10);
+        card.changePin("123456", "654321");
+        card.changePuk("888888", "999999");
+
+        assertTrue(auditedActions.contains("CARD_INSERT"));
+        assertTrue(auditedActions.contains("SAVE_INFO"));
+        assertTrue(auditedActions.contains("READ_INFO"));
+        assertTrue(auditedActions.contains("SAVE_AVATAR"));
+        assertTrue(auditedActions.contains("READ_AVATAR"));
+        assertTrue(auditedActions.contains("TOP_UP"));
+        assertTrue(auditedActions.contains("PAY_SERVICE"));
+        assertTrue(auditedActions.contains("PAY_BOOKING"));
+        assertTrue(auditedActions.contains("REDEEM_REWARD"));
+        assertTrue(auditedActions.contains("CHANGE_PIN"));
+        assertTrue(auditedActions.contains("CHANGE_PUK"));
+        assertEquals(11, card.getVerifiedOperationCount());
+
+        // 4. Tao the GIA MAO (cap khoa RSA khac) nhung doi chieu bang khoa cong khai cua the that -> BI CHAN NGAY!
+        SmartCardService fakeCard = new SmartCardService();
+        fakeCard.insertNewSimulatedCard();
+        SmartCardService.CardException fakeEx = assertThrows(
+                SmartCardService.CardException.class,
+                () -> fakeCard.authenticateCardOnInsert(genuinePubKey));
+        assertEquals(SmartCardService.SW_RSA_AUTH_FAILED, fakeEx.sw);
+        assertFalse(fakeCard.isRsaAuthenticatedSession());
+    }
 }

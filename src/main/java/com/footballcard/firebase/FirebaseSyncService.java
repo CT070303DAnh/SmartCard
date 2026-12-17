@@ -129,6 +129,44 @@ public class FirebaseSyncService {
         return "active";
     }
 
+    /**
+     * Lay khoa cong khai RSA-1024 (Base64 X.509) da dang ky tren Cloud Firestore theo Card ID
+     * de xac thuc chong gia mao the ngay khi cam the.
+     */
+    public String fetchRegisteredPublicKeyByCardId(String cardId) {
+        if (!isConnected() || cardId == null || cardId.trim().isEmpty()) {
+            return null;
+        }
+        try {
+            List<QueryDocumentSnapshot> docs = db.collection("users")
+                    .whereEqualTo("cardId", cardId.trim()).limit(1).get().get().getDocuments();
+            if (!docs.isEmpty()) {
+                String key = docs.get(0).getString("cardPublicKey");
+                return (key != null && !key.trim().isEmpty()) ? key.trim() : null;
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    /**
+     * Lay khoa cong khai RSA-1024 (Base64 X.509) da dang ky tren Cloud Firestore theo UID nguoi dung.
+     */
+    public String fetchRegisteredPublicKeyByUid(String uid) {
+        if (!isConnected() || uid == null || uid.trim().isEmpty()) {
+            return null;
+        }
+        try {
+            DocumentSnapshot doc = db.collection("users").document(uid.trim()).get().get();
+            if (doc.exists()) {
+                String key = doc.getString("cardPublicKey");
+                return (key != null && !key.trim().isEmpty()) ? key.trim() : null;
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
     public void syncCardToUser(String uid, String cardId, CardModels.CardSummary summary, String rsaPubKeyBase64) throws Exception {
         if (!isConnected() || uid == null || uid.isEmpty()) return;
 

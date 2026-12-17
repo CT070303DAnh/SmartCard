@@ -25,6 +25,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.text.NumberFormat;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -39,6 +42,8 @@ public class MainFrame extends JFrame {
     private final SmartCardService cardService = new SmartCardService();
     private final FirebaseSyncService firebaseService = new FirebaseSyncService();
     private final NumberFormat vndFormat = NumberFormat.getNumberInstance(new Locale("vi", "VN"));
+    private static final DateTimeFormatter RSA_TIME_FMT = DateTimeFormatter.ofPattern("HH:mm:ss")
+            .withZone(ZoneId.systemDefault());
 
     // Phân quyền chế độ Nhân viên POS vs. Quản trị Admin
     private static final String ADMIN_PASSCODE = "admin123";
@@ -65,6 +70,9 @@ public class MainFrame extends JFrame {
     private JLabel lblVisualTries;
     private JProgressBar prgTierProgress;
     private JLabel lblTierNextHint;
+    private UiTheme.RoundedPanel rsaStatusCard;
+    private UiTheme.StatusPill lblRsaStatus;
+    private JLabel lblRsaLastDetail;
 
     // Tab 1: Thông tin chủ thẻ & Ảnh đại diện
     private static final String MEMBER_STATE_LOCKED = "LOCKED";
@@ -158,6 +166,13 @@ public class MainFrame extends JFrame {
     }
 
     private void initServices() {
+        cardService.setSignatureAuditListener(rec -> {
+            if (SwingUtilities.isEventDispatchThread()) {
+                updateRsaSecurityBadge(rec);
+            } else {
+                SwingUtilities.invokeLater(() -> updateRsaSecurityBadge(rec));
+            }
+        });
         firebaseService.tryConnect();
         updateFirebaseBadge();
         reloadServicesAndRewards();
@@ -244,7 +259,7 @@ public class MainFrame extends JFrame {
     }
 
     private JPanel buildLeftCardPanel() {
-        JPanel wrapper = new JPanel(new MigLayout("fill, insets 0, gapy 12", "[grow, fill]", "[][][grow, fill][]"));
+        JPanel wrapper = new JPanel(new MigLayout("fill, insets 0, gapy 10", "[grow, fill]", "[][][][grow, fill][]"));
         wrapper.setOpaque(false);
 
         // Thẻ thành viên trực quan kiểu Fintech Smart Card
@@ -322,12 +337,31 @@ public class MainFrame extends JFrame {
         UiTheme.RoundedPanel tierCard = UiTheme.createSectionCard(
                 "Hạng thành viên & Chi tiêu", "Tích điểm tự động trên mỗi hóa đơn", UiTheme.IconType.GIFT, tierBody);
 
+        // Card trạng thái xác thực chữ ký số RSA-1024 trực tiếp
+        rsaStatusCard = new UiTheme.RoundedPanel(
+                new MigLayout("fillx, insets 10 12 10 12, gap 6 5", "[left]push[right]", "[][]"),
+                12, UiTheme.BG_SURFACE, UiTheme.BORDER_SUBTLE);
+        JLabel lblRsaTitle = new JLabel("Ký số RSA-1024",
+                new UiTheme.VectorIcon(UiTheme.IconType.SHIELD, 14, UiTheme.BRAND_NAVY), SwingConstants.LEFT);
+        lblRsaTitle.setIconTextGap(6);
+        lblRsaTitle.setFont(UiTheme.uiFont(Font.BOLD, 12));
+        lblRsaTitle.setForeground(UiTheme.TEXT_PRIMARY);
+        lblRsaStatus = new UiTheme.StatusPill(
+                "Chưa xác thực", UiTheme.SLATE_BADGE_BG, UiTheme.SLATE_BADGE_DOT, UiTheme.TEXT_SECONDARY);
+        lblRsaLastDetail = new JLabel("Tự động xác thực khi cắm thẻ & mỗi thao tác");
+        lblRsaLastDetail.setFont(UiTheme.uiFont(Font.PLAIN, 11));
+        lblRsaLastDetail.setForeground(UiTheme.TEXT_MUTED);
+
+        rsaStatusCard.add(lblRsaTitle);
+        rsaStatusCard.add(lblRsaStatus, "wrap");
+        rsaStatusCard.add(lblRsaLastDetail, "span 2, growx");
+
         // Nhóm nút thao tác nhanh bên dưới
         JPanel quickActions = new JPanel(new MigLayout("wrap 1, fillx, insets 0, gapy 8", "[grow, fill]"));
         quickActions.setOpaque(false);
 
         JButton btnRefresh = UiTheme.secondaryButton("Làm mới thông tin thẻ", UiTheme.IconType.REFRESH);
-        btnRefresh.addActionListener(e -> refreshCardSummary());
+        btnRefresh.addActionListener(e -> onManualRefreshCard());
 
         JButton btnQuickLock = UiTheme.dangerButton("Khóa thẻ khẩn cấp", UiTheme.IconType.LOCK);
         btnQuickLock.addActionListener(e -> onLockCard());
@@ -337,6 +371,7 @@ public class MainFrame extends JFrame {
 
         wrapper.add(cardBox, "wrap");
         wrapper.add(tierCard, "wrap");
+        wrapper.add(rsaStatusCard, "wrap");
         wrapper.add(Box.createVerticalGlue(), "grow, wrap");
         wrapper.add(quickActions);
         return wrapper;
@@ -1271,8 +1306,11 @@ public class MainFrame extends JFrame {
             updateCardAndPinBadges();
             refreshCardSummary();
             refreshPublicCardId();
+            if (!authenticateInsertedCardWithRsa()) {
+                return;
+            }
             JOptionPane.showMessageDialog(this,
-                    "Đã khởi tạo thẻ thành viên mới!\n"
+                    "Đã khởi tạo & xác thực ký số RSA cho thẻ thành viên mới!\n"
                             + "- Mã PIN mặc định: 123456\n"
                             + "- Mã PUK mặc định: 888888\n"
                             + "Lưu ý: Lần đăng nhập đầu tiên sẽ bắt buộc đổi mã PIN và mã PUK mới.",
@@ -1319,6 +1357,9 @@ public class MainFrame extends JFrame {
             updateCardAndPinBadges();
             refreshCardSummary();
             refreshPublicCardId();
+            if (!authenticateInsertedCardWithRsa()) {
+                return;
+            }
             onQuickVerifyPin("Thẻ trắng mới (PIN mặc định: 123456)");
             return;
         }
@@ -1336,6 +1377,11 @@ public class MainFrame extends JFrame {
         refreshCardSummary();
         refreshPublicCardId();
 
+        // Xác thực chữ ký số RSA-1024 ngay khi cắm thẻ trước khi cho phép nhập PIN
+        if (!authenticateInsertedCardWithRsa()) {
+            return;
+        }
+
         // Nếu thẻ chưa bị khóa -> mở luôn hộp thoại nhập PIN (1 luồng liền mạch)
         try {
             if (cardService.getSummary().locked) {
@@ -1344,6 +1390,84 @@ public class MainFrame extends JFrame {
                 onQuickVerifyPin("Xác thực PIN — " + chosen.displayText);
             }
         } catch (Exception ignored) {
+        }
+    }
+
+    /**
+     * Xác thực chữ ký số RSA-1024 ngay khi cắm thẻ (đối chiếu cả khóa công khai đã đăng ký trên máy chủ nếu trực tuyến).
+     * Nếu thất bại -> tự động ngắt kết nối thẻ và cảnh báo thẻ giả mạo.
+     */
+    private boolean authenticateInsertedCardWithRsa() {
+        if (!cardService.isCardInserted()) {
+            return false;
+        }
+        try {
+            if (cardService.getSummary().locked) {
+                updateRsaBadgeState("Thẻ đã khóa", "Mở khóa PUK để xác thực ký số RSA",
+                        UiTheme.RED_BG, UiTheme.RED, UiTheme.RED_TEXT, null);
+                return true;
+            }
+            String cid = "";
+            try {
+                cid = cardService.getCardId();
+            } catch (Exception ignored) {
+            }
+            String serverPubKey = (firebaseService.isConnected() && cid != null && !cid.isEmpty())
+                    ? firebaseService.fetchRegisteredPublicKeyByCardId(cid)
+                    : null;
+            SmartCardService.SignatureVerificationRecord rec = cardService.authenticateCardOnInsert(serverPubKey);
+            updateRsaSecurityBadge(rec);
+            return true;
+        } catch (Exception ex) {
+            cardService.ejectCard();
+            resetVisualCardDisplay();
+            updateCardAndPinBadges();
+            updateRsaBadgeState("Giả mạo!", "Từ chối thẻ — Chữ ký số RSA không hợp lệ",
+                    UiTheme.RED_BG, UiTheme.RED, UiTheme.RED_TEXT, ex.getMessage());
+            showError("CẢNH BÁO BẢO MẬT — XÁC THỰC KÝ SỐ THẤT BẠI!\n" + ex.getMessage()
+                    + "\n\nHệ thống đã tự động từ chối và ngắt kết nối thẻ này.");
+            return false;
+        }
+    }
+
+    private void onManualRefreshCard() {
+        if (!cardService.isCardInserted()) {
+            showError("Chưa cắm thẻ vào đầu đọc! Hãy bấm 'Quẹt thẻ' trước.");
+            return;
+        }
+        try {
+            if (!cardService.getSummary().locked) {
+                cardService.verifyOperationSignature("REFRESH_CARD", "Làm mới & kiểm tra thẻ", "");
+            }
+            refreshCardSummary();
+        } catch (Exception ex) {
+            showError(ex.getMessage());
+        }
+    }
+
+    private void updateRsaSecurityBadge(SmartCardService.SignatureVerificationRecord rec) {
+        if (rec == null) return;
+        String timeStr = RSA_TIME_FMT.format(Instant.ofEpochMilli(rec.timestampMs));
+        String pillText = rec.verifiedWithServerKey ? "Hợp lệ (Cloud)" : "Hợp lệ";
+        String detail = rec.actionLabel + " (" + timeStr + ") • #" + rec.sequenceNumber;
+        String tooltip = "<html><b>Xác thực chữ ký số RSA-1024 thành công</b><br>"
+                + "Thao tác gần nhất: " + rec.actionLabel + "<br>"
+                + "Thời điểm: " + timeStr + " (Lần #" + rec.sequenceNumber + ")<br>"
+                + "Dấu vân tay chữ ký: <code>" + rec.shortFingerprint + "</code><br>"
+                + "Nguồn khóa công khai: " + (rec.verifiedWithServerKey ? "Khớp khóa đăng ký trên máy chủ" : "Khóa công khai trên chip thẻ (đã ghim phiên)")
+                + "</html>";
+        updateRsaBadgeState(pillText, detail, UiTheme.EMERALD_BG, UiTheme.EMERALD, UiTheme.EMERALD_TEXT, tooltip);
+    }
+
+    private void updateRsaBadgeState(String pillText, String detail, Color bg, Color dot, Color fg, String tooltip) {
+        if (lblRsaStatus != null) {
+            lblRsaStatus.updateState(pillText, bg, dot, fg);
+        }
+        if (lblRsaLastDetail != null) {
+            lblRsaLastDetail.setText(detail);
+        }
+        if (rsaStatusCard != null) {
+            rsaStatusCard.setToolTipText(tooltip);
         }
     }
 
@@ -1411,6 +1535,10 @@ public class MainFrame extends JFrame {
         updateViewTableStatus();
         showMemberCardState(MEMBER_STATE_LOCKED);
         updateLockedStatePrompt();
+        if (!cardService.isCardInserted()) {
+            updateRsaBadgeState("Chưa xác thực", "Tự động xác thực khi cắm thẻ & mỗi thao tác",
+                    UiTheme.SLATE_BADGE_BG, UiTheme.SLATE_BADGE_DOT, UiTheme.TEXT_SECONDARY, null);
+        }
     }
 
     private void onQuickVerifyPin() {
@@ -1446,16 +1574,45 @@ public class MainFrame extends JFrame {
         try {
             cardService.verifyPin(pin);
 
-            // Đọc ngầm UID để kiểm tra trạng thái báo mất / khóa trên Cloud trước khi cho kích hoạt
+            // Đọc ngầm UID để kiểm tra trạng thái báo mất / khóa & đối chiếu khóa công khai trên Cloud
             try {
                 CardModels.MemberInfo preInfo = cardService.readPersonalInfo();
                 if (preInfo != null) {
                     currentMember = preInfo;
                 }
+            } catch (SmartCardService.CardException rsaEx) {
+                if (rsaEx.sw == SmartCardService.SW_RSA_AUTH_FAILED) {
+                    cardService.resetPinSession();
+                    cardService.ejectCard();
+                    resetVisualCardDisplay();
+                    updateCardAndPinBadges();
+                    updateRsaBadgeState("Giả mạo!", "Từ chối thẻ — Chữ ký số RSA không hợp lệ",
+                            UiTheme.RED_BG, UiTheme.RED, UiTheme.RED_TEXT, rsaEx.getMessage());
+                    showError(rsaEx.getMessage());
+                    return;
+                }
             } catch (Exception ignored) {
             }
             if (!ensureCardNotReportedLostOnCloud()) {
                 return;
+            }
+            if (firebaseService.isConnected() && currentMember.firebaseUid != null
+                    && !currentMember.firebaseUid.isEmpty() && !cardService.isVerifiedWithServerKey()) {
+                String uidPubKey = firebaseService.fetchRegisteredPublicKeyByUid(currentMember.firebaseUid);
+                if (uidPubKey != null && !uidPubKey.isEmpty()) {
+                    try {
+                        cardService.pinTrustedServerPublicKey(uidPubKey);
+                    } catch (SmartCardService.CardException rsaEx) {
+                        cardService.resetPinSession();
+                        cardService.ejectCard();
+                        resetVisualCardDisplay();
+                        updateCardAndPinBadges();
+                        updateRsaBadgeState("Giả mạo!", "Khóa RSA thẻ không khớp máy chủ",
+                                UiTheme.RED_BG, UiTheme.RED, UiTheme.RED_TEXT, rsaEx.getMessage());
+                        showError(rsaEx.getMessage() + "\nHệ thống đã tự động ngắt kết nối thẻ!");
+                        return;
+                    }
+                }
             }
 
             // Nếu thẻ mới cấp chưa đổi PIN / PUK lần đầu -> BẮT BUỘC đổi trước khi mở khóa giao diện
@@ -1929,7 +2086,8 @@ public class MainFrame extends JFrame {
             syncCardStateToFirebase(false);
             firebaseService.recordCardTransaction(
                     currentMember.firebaseUid, currentMember.cardId,
-                    "topup", amount, 0, "Nạp tiền tại quầy POS", "", "");
+                    "topup", amount, 0, "Nạp tiền tại quầy POS", "",
+                    cardService.getLastVerifiedSignatureBase64());
             refreshCardSummary();
             syncAdminRowFromCurrentCard();
             JOptionPane.showMessageDialog(this, "Nạp thành công " + vndFormat.format(amount) + " VND vào thẻ!");
@@ -2092,7 +2250,8 @@ public class MainFrame extends JFrame {
             firebaseService.recordCardTransaction(
                     currentMember.firebaseUid, currentMember.cardId,
                     "redeem_reward", 0, -reward.pointsCost,
-                    "Đổi quà: " + reward.name, "", "");
+                    "Đổi quà: " + reward.name, "",
+                    cardService.getLastVerifiedSignatureBase64());
             refreshCardSummary();
             syncAdminRowFromCurrentCard();
             JOptionPane.showMessageDialog(this, String.format(
@@ -2156,6 +2315,7 @@ public class MainFrame extends JFrame {
             txtPinVerify.setText("");
             updateCardAndPinBadges();
             refreshCardSummary();
+            authenticateInsertedCardWithRsa();
             syncCardStateToFirebase(false);
             syncAdminRowFromCurrentCard();
             JOptionPane.showMessageDialog(this, "Mở khóa thẻ & đặt lại PIN thành công! Hãy xác thực lại bằng PIN mới.");
@@ -3044,6 +3204,9 @@ public class MainFrame extends JFrame {
         updateCardAndPinBadges();
         refreshCardSummary();
         refreshPublicCardId();
+        if (!authenticateInsertedCardWithRsa()) {
+            return;
+        }
         try {
             if (cardService.getSummary().locked) {
                 showError("Thẻ " + row.cardId + " hiện ĐANG BỊ KHÓA!\nVui lòng mở khóa trước khi sử dụng.");
