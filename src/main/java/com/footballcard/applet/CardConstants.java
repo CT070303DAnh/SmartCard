@@ -69,6 +69,11 @@ public final class CardConstants {
     public static final byte[] DEFAULT_PIN = new byte[] { '1', '2', '3', '4', '5', '6' };
     public static final byte[] DEFAULT_PUK = new byte[] { '8', '8', '8', '8', '8', '8' };
 
+    // Khoa khôi phuc Admin cho Khe 3 (Admin Recovery Key Slot) de bao ve Master Key AES-128
+    public static final byte[] ADMIN_RECOVERY_SECRET = new byte[] {
+        'F', 'B', 'C', 'A', 'R', 'D', '-', 'A', 'D', 'M', 'I', 'N', '-', '2', '0', '2', '6'
+    };
+
     // ===== CO BAT BUOC DOI PIN / PUK O LAN DANG NHAP DAU TIEN =====
     public static final byte FLAG_MUST_CHANGE_PIN = 0x01;
     public static final byte FLAG_MUST_CHANGE_PUK = 0x02;
@@ -82,4 +87,5 @@ public final class CardConstants {
     public static final short SW_DATA_TOO_LARGE            = (short) 0x6A84;
     public static final short SW_WRONG_PUK                 = (short) 0x6984;
     public static final short SW_PUK_LOCKED                = (short) 0x6985;
+    public static final short SW_KEY_UNWRAP_FAILED         = (short) 0x6989;
 }

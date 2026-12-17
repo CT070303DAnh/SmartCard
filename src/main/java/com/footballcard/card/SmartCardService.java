@@ -408,7 +408,7 @@ public class SmartCardService {
     }
 
     /**
-     * Mo khoa the trong file EEPROM bang ma PUK Admin va dat lai PIN.
+     * Mo khoa the trong file EEPROM bang ma PUK va dat lai PIN (tu dong mo Khe 2 PUK lay Master Key goc va boc lai Khe 1).
      * Tra ve true neu tim thay & mo khoa thanh cong.
      */
     public static boolean unlockCardFileOnDisk(Path eepromPath, String adminPuk, String resetPin) throws CardException {
@@ -421,6 +421,74 @@ public class SmartCardService {
         svc.unblockPinWithPuk(adminPuk, resetPin);
         svc.ejectCard();
         return true;
+    }
+
+    /**
+     * Khoi phuc khan cap bang Khe 3 (Admin Recovery Key) khi chu the quen CA PIN LAN PUK:
+     * Mo Khe 3 lay lai Master Key goc -> dat lai PIN & PUK moi -> boc lai Khe 1 & Khe 2 -> giu nguyen 100% du lieu ma hoa!
+     */
+    public static boolean adminRecoverPinPukOnDisk(
+            Path eepromPath, String resetPin, String resetPuk) throws CardException {
+        return adminRecoverPinPukOnDisk(eepromPath, CardConstants.ADMIN_RECOVERY_SECRET, resetPin, resetPuk);
+    }
+
+    public static boolean adminRecoverPinPukOnDisk(
+            Path eepromPath, byte[] adminSecret, String resetPin, String resetPuk) throws CardException {
+        if (eepromPath == null || !Files.isRegularFile(eepromPath)) {
+            return false;
+        }
+        SmartCardService svc = new SmartCardService();
+        svc.setStoragePath(eepromPath);
+        svc.insertOrReinsertCard();
+        try {
+            svc.adminRecoverInsertedCardPinPuk(adminSecret, resetPin, resetPuk);
+            return true;
+        } finally {
+            svc.ejectCard();
+        }
+    }
+
+    /**
+     * Khoi phuc khan cap the dang cam tren dau doc POS bang Khe 3 (Admin Recovery Key).
+     */
+    public void adminRecoverInsertedCardPinPuk(String resetPin, String resetPuk) throws CardException {
+        adminRecoverInsertedCardPinPuk(CardConstants.ADMIN_RECOVERY_SECRET, resetPin, resetPuk);
+    }
+
+    public void adminRecoverInsertedCardPinPuk(
+            byte[] adminSecret, String resetPin, String resetPuk) throws CardException {
+        requireCard();
+        validatePinFormat(resetPin, "Mã PIN đặt lại");
+        validatePukFormat(resetPuk, "Mã PUK đặt lại");
+        Applet app = simulatorRuntime.resolveApplet(appletAID);
+        if (!(app instanceof FootballMemberApplet)) {
+            throw new CardException("Không thể truy cập applet thẻ hiện tại!", 0x6F00);
+        }
+        try {
+            ((FootballMemberApplet) app).adminRecoverPinAndPuk(
+                    adminSecret,
+                    resetPin.getBytes(StandardCharsets.US_ASCII),
+                    resetPuk.getBytes(StandardCharsets.US_ASCII));
+        } catch (javacard.framework.ISOException isoEx) {
+            int sw = isoEx.getReason() & 0xFFFF;
+            if (sw == (CardConstants.SW_KEY_UNWRAP_FAILED & 0xFFFF)) {
+                throw new CardException("Khóa khôi phục Quản trị (Slot 3) không chính xác!", sw);
+            }
+            throw new CardException("Khôi phục khẩn cấp PIN/PUK thất bại (SW=" + hexSW(sw) + ")", sw);
+        }
+        pinVerifiedSession = false;
+        persistEepromIfConfigured();
+    }
+
+    /**
+     * Kiem tra Master Key (AES-128) co dang nam trong RAM tam cua chip hay khong (chi true sau khi verifyPin thanh cong).
+     */
+    public boolean isSessionMasterKeyLoaded() {
+        if (!isCardInserted() || simulatorRuntime == null || appletAID == null) {
+            return false;
+        }
+        Applet app = simulatorRuntime.resolveApplet(appletAID);
+        return (app instanceof FootballMemberApplet) && ((FootballMemberApplet) app).isSessionMasterKeyLoaded();
     }
 
     /**
@@ -1393,6 +1461,9 @@ public class SmartCardService {
         }
         if (sw == (CardConstants.SW_INVALID_AMOUNT & 0xFFFF)) {
             throw new CardException("Số tiền / số điểm không hợp lệ!", sw);
+        }
+        if (sw == (CardConstants.SW_KEY_UNWRAP_FAILED & 0xFFFF)) {
+            throw new CardException("Giải mã khóa chủ (Master Key) từ khe khóa thất bại! Dữ liệu khóa không hợp lệ.", sw);
         }
         throw new CardException(errorPrefix + " (SW=" + hexSW(sw) + ")", sw);
     }

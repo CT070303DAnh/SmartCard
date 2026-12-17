@@ -9,6 +9,7 @@ import javacard.framework.Util;
 import javacard.security.AESKey;
 import javacard.security.KeyBuilder;
 import javacard.security.KeyPair;
+import javacard.security.MessageDigest;
 import javacard.security.RSAPrivateKey;
 import javacard.security.RSAPublicKey;
 import javacard.security.RandomData;
@@ -28,10 +29,18 @@ import javacardx.crypto.Cipher;
 public class FootballMemberApplet extends Applet {
 
     // ===== BO NHO EEPROM =====
-    private static final short MAX_CARD_ID_LEN    = 32;
-    private static final short MAX_INFO_PLAIN_LEN = 208; // < 224 (boi so 16 cho AES)
+    private static final short MAX_CARD_ID_LEN     = 32;
+    private static final short MAX_INFO_PLAIN_LEN  = 208; // < 224 (boi so 16 cho AES)
     private static final short MAX_INFO_CIPHER_LEN = 224;
-    private static final short AES_BLOCK_SIZE     = 16;
+    private static final short AES_BLOCK_SIZE      = 16;
+
+    // Cau hinh KDF (Iterated SHA-256) & Boc khoa 3 khe (Key Wrapping: 16B MK + 16B KCV)
+    private static final short KDF_ITERATIONS      = 1000;
+    private static final short SALT_LEN            = 16;
+    private static final short WRAPPED_MK_LEN      = 32;
+    private static final short KEY_SLOT_SIZE       = (short) (SALT_LEN + AES_BLOCK_SIZE + WRAPPED_MK_LEN); // 64 bytes
+    private static final byte[] KDF_DOMAIN_TAG     = new byte[] { 'F', 'B', 'C', '-', 'K', 'D', 'F', '-', 'V', '1' };
+    private static final byte[] MK_KCV_TAG         = new byte[] { 'F', 'B', 'C', '-', 'M', 'K', '-', 'K', 'C', 'V' };
 
     // Ring buffer luu 5 giao dich gan nhat (moi record = 13 bytes: 1B type + 4B amount + 4B pointsDelta + 4B timestampSec)
     private static final byte MAX_TX_HISTORY = 5;
@@ -50,8 +59,30 @@ public class FootballMemberApplet extends Applet {
     private final byte[] cardId;
     private short cardIdLen;
 
-    // Thong tin ca nhan duoc ma hoa AES-128-CBC
-    private final AESKey aesKey;
+    // Phan cap khoa Master Key (AES-128 ngau nhien) & 3 Khe boc khoa trong EEPROM
+    // Master Key KHONG bao gio luu dang ro trong EEPROM; chi giai ma nap vao RAM sau khi xac thuc PIN
+    private final RandomData secureRandom;
+    private final MessageDigest sha256;
+    private final AESKey sessionMasterKey; // Transient RAM key (tu xoa khi reset/rut the/khoa the)
+    private final AESKey tempKekKey;       // Transient RAM key dung tam khi wrap/unwrap/admin
+    private final byte[] kdfDigestBuf;     // 32B scratch buffer cho SHA-256 KDF
+
+    // Khe 1: Master Key duoc boc bang KEK dan xuat tu ma PIN
+    private final byte[] pinSalt;
+    private final byte[] pinWrapIv;
+    private final byte[] wrappedMkByPin;
+
+    // Khe 2: Master Key duoc boc bang KEK dan xuat tu ma PUK (khoi phuc khi quen PIN)
+    private final byte[] pukSalt;
+    private final byte[] pukWrapIv;
+    private final byte[] wrappedMkByPuk;
+
+    // Khe 3: Master Key duoc boc bang KEK dan xuat tu Admin Recovery Secret
+    private final byte[] adminSalt;
+    private final byte[] adminWrapIv;
+    private final byte[] wrappedMkByAdmin;
+
+    // Thong tin ca nhan duoc ma hoa AES-128-CBC bang Master Key
     private final byte[] aesIv;
     private final Cipher aesCipher;
     private final byte[] encryptedPersonalInfo;
@@ -102,19 +133,35 @@ public class FootballMemberApplet extends Applet {
         cardId = new byte[MAX_CARD_ID_LEN];
         cardIdLen = 0;
 
-        // 3. Sinh khoa AES-128 & IV ngau nhien ngay tren the
-        RandomData random = RandomData.getInstance(RandomData.ALG_SECURE_RANDOM);
-        byte[] rawKey = new byte[AES_BLOCK_SIZE];
-        random.generateData(rawKey, (short) 0, AES_BLOCK_SIZE);
+        // 3. Sinh Master Key (AES-128) ngau nhien va boc vao 3 khe khoa (PIN, PUK, Admin) — KHONG luu MK dang ro
+        secureRandom = RandomData.getInstance(RandomData.ALG_SECURE_RANDOM);
+        sha256 = MessageDigest.getInstance(MessageDigest.ALG_SHA_256, false);
+        sessionMasterKey = (AESKey) KeyBuilder.buildKey(KeyBuilder.TYPE_AES_TRANSIENT_RESET, KeyBuilder.LENGTH_AES_128, false);
+        tempKekKey = (AESKey) KeyBuilder.buildKey(KeyBuilder.TYPE_AES_TRANSIENT_RESET, KeyBuilder.LENGTH_AES_128, false);
+        kdfDigestBuf = new byte[32];
 
-        aesKey = (AESKey) KeyBuilder.buildKey(KeyBuilder.TYPE_AES, KeyBuilder.LENGTH_AES_128, false);
-        aesKey.setKey(rawKey, (short) 0);
-        Util.arrayFillNonAtomic(rawKey, (short) 0, AES_BLOCK_SIZE, (byte) 0); // Xoa key tam
+        pinSalt = new byte[SALT_LEN];
+        pinWrapIv = new byte[AES_BLOCK_SIZE];
+        wrappedMkByPin = new byte[WRAPPED_MK_LEN];
+
+        pukSalt = new byte[SALT_LEN];
+        pukWrapIv = new byte[AES_BLOCK_SIZE];
+        wrappedMkByPuk = new byte[WRAPPED_MK_LEN];
+
+        adminSalt = new byte[SALT_LEN];
+        adminWrapIv = new byte[AES_BLOCK_SIZE];
+        wrappedMkByAdmin = new byte[WRAPPED_MK_LEN];
 
         aesIv = new byte[AES_BLOCK_SIZE];
-        random.generateData(aesIv, (short) 0, AES_BLOCK_SIZE);
-
+        secureRandom.generateData(aesIv, (short) 0, AES_BLOCK_SIZE);
         aesCipher = Cipher.getInstance(Cipher.ALG_AES_BLOCK_128_CBC_NOPAD, false);
+
+        byte[] rawMasterKey = new byte[AES_BLOCK_SIZE];
+        secureRandom.generateData(rawMasterKey, (short) 0, AES_BLOCK_SIZE);
+        wrapMasterKeyIntoAllSlots(rawMasterKey, pinValue, (short) 0, pinLen, pukValue, (short) 0, pukLen);
+        Util.arrayFillNonAtomic(rawMasterKey, (short) 0, AES_BLOCK_SIZE, (byte) 0); // Xoa MK ban ro khoi bo nho
+        sessionMasterKey.clearKey();
+
         encryptedPersonalInfo = new byte[MAX_INFO_CIPHER_LEN];
         encryptedInfoLen = 0;
         plainInfoLen = 0;
@@ -145,6 +192,12 @@ public class FootballMemberApplet extends Applet {
 
     public static void install(byte[] bArray, short bOffset, byte bLength) {
         new FootballMemberApplet();
+    }
+
+    @Override
+    public void deselect() {
+        pin.reset();
+        sessionMasterKey.clearKey();
     }
 
     @Override
@@ -243,7 +296,7 @@ public class FootballMemberApplet extends Applet {
 
     private void checkPinValidated() {
         checkNotLocked();
-        if (!pin.isValidated()) {
+        if (!pin.isValidated() || !sessionMasterKey.isInitialized()) {
             ISOException.throwIt(CardConstants.SW_PIN_VERIFICATION_REQUIRED);
         }
     }
@@ -256,6 +309,7 @@ public class FootballMemberApplet extends Applet {
             ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
         }
         if (!pin.check(buf, ISO7816.OFFSET_CDATA, (byte) len)) {
+            sessionMasterKey.clearKey();
             byte tries = pin.getTriesRemaining();
             if (tries == 0) {
                 cardLocked = true;
@@ -263,6 +317,14 @@ public class FootballMemberApplet extends Applet {
             }
             // Tra ve 0x63C<tries> theo chuan ISO 7816-4
             ISOException.throwIt((short) (0x63C0 | (tries & 0x0F)));
+        }
+        // PIN dung -> dan xuat KEK_PIN qua KDF va mo khoa Master Key tu Khe 1 nap vao RAM tam
+        byte[] tmpMk = new byte[AES_BLOCK_SIZE];
+        try {
+            unwrapMasterKeyFromSlot(buf, ISO7816.OFFSET_CDATA, len, pinSalt, pinWrapIv, wrappedMkByPin, tmpMk);
+            sessionMasterKey.setKey(tmpMk, (short) 0);
+        } finally {
+            Util.arrayFillNonAtomic(tmpMk, (short) 0, AES_BLOCK_SIZE, (byte) 0);
         }
     }
 
@@ -273,16 +335,26 @@ public class FootballMemberApplet extends Applet {
         if (len < 4 || len > CardConstants.PIN_MAX_SIZE) {
             ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
         }
-        pin.update(buf, ISO7816.OFFSET_CDATA, (byte) len);
-        Util.arrayFillNonAtomic(pinValue, (short) 0, CardConstants.PIN_MAX_SIZE, (byte) 0);
-        Util.arrayCopyNonAtomic(buf, ISO7816.OFFSET_CDATA, pinValue, (short) 0, len);
-        pinLen = (byte) len;
-        pin.resetAndUnblock();
-        firstLoginFlags = (byte) (firstLoginFlags & ~CardConstants.FLAG_MUST_CHANGE_PIN);
+        // Lay Master Key dang mo trong RAM de boc lai Khe 1 bang KEK_PIN moi (khong can ma hoa lai du lieu)
+        byte[] tmpMk = new byte[AES_BLOCK_SIZE];
+        try {
+            sessionMasterKey.getKey(tmpMk, (short) 0);
+            pin.update(buf, ISO7816.OFFSET_CDATA, (byte) len);
+            Util.arrayFillNonAtomic(pinValue, (short) 0, CardConstants.PIN_MAX_SIZE, (byte) 0);
+            Util.arrayCopyNonAtomic(buf, ISO7816.OFFSET_CDATA, pinValue, (short) 0, len);
+            pinLen = (byte) len;
+            wrapMasterKeyIntoSlot(tmpMk, buf, ISO7816.OFFSET_CDATA, len, pinSalt, pinWrapIv, wrappedMkByPin);
+            pin.resetAndUnblock();
+            sessionMasterKey.clearKey();
+            firstLoginFlags = (byte) (firstLoginFlags & ~CardConstants.FLAG_MUST_CHANGE_PIN);
+        } finally {
+            Util.arrayFillNonAtomic(tmpMk, (short) 0, AES_BLOCK_SIZE, (byte) 0);
+        }
     }
 
     /**
      * Data format: [1 byte pukLen][pukBytes...][1 byte newPinLen][newPinBytes...]
+     * Khi quen PIN: dung PUK -> KDF -> giai ma Khe 2 lay lai Master Key goc -> boc lai Khe 1 bang PIN moi!
      */
     private void unblockPin(APDU apdu) {
         if (puk.getTriesRemaining() == 0) {
@@ -294,32 +366,44 @@ public class FootballMemberApplet extends Applet {
             ISOException.throwIt(ISO7816.SW_WRONG_LENGTH);
         }
         short offset = ISO7816.OFFSET_CDATA;
-        byte pukLen = buf[offset++];
-        if (pukLen <= 0 || pukLen > CardConstants.PUK_MAX_SIZE || (short) (1 + pukLen + 1) > len) {
+        byte inputPukLen = buf[offset++];
+        if (inputPukLen <= 0 || inputPukLen > CardConstants.PUK_MAX_SIZE || (short) (1 + inputPukLen + 1) > len) {
             ISOException.throwIt(ISO7816.SW_WRONG_DATA);
         }
-        if (!puk.check(buf, offset, pukLen)) {
+        short pukOffset = offset;
+        if (!puk.check(buf, pukOffset, inputPukLen)) {
             if (puk.getTriesRemaining() == 0) {
                 ISOException.throwIt(CardConstants.SW_PUK_LOCKED);
             }
             ISOException.throwIt(CardConstants.SW_WRONG_PUK);
         }
-        offset += pukLen;
+        offset += inputPukLen;
         byte newPinLen = buf[offset++];
         if (newPinLen < 4 || newPinLen > CardConstants.PIN_MAX_SIZE || (short) (offset - ISO7816.OFFSET_CDATA + newPinLen) != len) {
             ISOException.throwIt(ISO7816.SW_WRONG_DATA);
         }
-        pin.update(buf, offset, newPinLen);
-        Util.arrayFillNonAtomic(pinValue, (short) 0, CardConstants.PIN_MAX_SIZE, (byte) 0);
-        Util.arrayCopyNonAtomic(buf, offset, pinValue, (short) 0, newPinLen);
-        pinLen = newPinLen;
-        pin.resetAndUnblock();
-        cardLocked = false;
-        firstLoginFlags = (byte) (CardConstants.FLAG_MUST_CHANGE_PIN | CardConstants.FLAG_MUST_CHANGE_PUK);
+        short newPinOffset = offset;
+
+        // Mo Khe 2 bang KEK_PUK lay lai Master Key goc, sau do boc lai Khe 1 bang KEK_PIN moi
+        byte[] tmpMk = new byte[AES_BLOCK_SIZE];
+        try {
+            unwrapMasterKeyFromSlot(buf, pukOffset, inputPukLen, pukSalt, pukWrapIv, wrappedMkByPuk, tmpMk);
+            pin.update(buf, newPinOffset, newPinLen);
+            Util.arrayFillNonAtomic(pinValue, (short) 0, CardConstants.PIN_MAX_SIZE, (byte) 0);
+            Util.arrayCopyNonAtomic(buf, newPinOffset, pinValue, (short) 0, newPinLen);
+            pinLen = newPinLen;
+            wrapMasterKeyIntoSlot(tmpMk, buf, newPinOffset, newPinLen, pinSalt, pinWrapIv, wrappedMkByPin);
+            pin.resetAndUnblock();
+            sessionMasterKey.clearKey();
+            cardLocked = false;
+        } finally {
+            Util.arrayFillNonAtomic(tmpMk, (short) 0, AES_BLOCK_SIZE, (byte) 0);
+        }
     }
 
     /**
      * Data format: [1 byte oldPukLen][oldPukBytes...][1 byte newPukLen][newPukBytes...]
+     * Giai ma Khe 2 bang PUK cu lay tam Master Key -> boc lai Khe 2 bang KEK_PUK moi.
      */
     private void changePuk(APDU apdu) {
         if (puk.getTriesRemaining() == 0) {
@@ -335,7 +419,8 @@ public class FootballMemberApplet extends Applet {
         if (oldPukLen <= 0 || oldPukLen > CardConstants.PUK_MAX_SIZE || (short) (1 + oldPukLen + 1) > len) {
             ISOException.throwIt(ISO7816.SW_WRONG_DATA);
         }
-        if (!puk.check(buf, offset, oldPukLen)) {
+        short oldPukOffset = offset;
+        if (!puk.check(buf, oldPukOffset, oldPukLen)) {
             if (puk.getTriesRemaining() == 0) {
                 ISOException.throwIt(CardConstants.SW_PUK_LOCKED);
             }
@@ -346,17 +431,116 @@ public class FootballMemberApplet extends Applet {
         if (newPukLen < 4 || newPukLen > CardConstants.PUK_MAX_SIZE || (short) (offset - ISO7816.OFFSET_CDATA + newPukLen) != len) {
             ISOException.throwIt(ISO7816.SW_WRONG_DATA);
         }
-        puk.update(buf, offset, newPukLen);
-        Util.arrayFillNonAtomic(pukValue, (short) 0, CardConstants.PUK_MAX_SIZE, (byte) 0);
-        Util.arrayCopyNonAtomic(buf, offset, pukValue, (short) 0, newPukLen);
-        pukLen = newPukLen;
-        puk.resetAndUnblock();
-        firstLoginFlags = (byte) (firstLoginFlags & ~CardConstants.FLAG_MUST_CHANGE_PUK);
+        short newPukOffset = offset;
+
+        byte[] tmpMk = new byte[AES_BLOCK_SIZE];
+        try {
+            unwrapMasterKeyFromSlot(buf, oldPukOffset, oldPukLen, pukSalt, pukWrapIv, wrappedMkByPuk, tmpMk);
+            puk.update(buf, newPukOffset, newPukLen);
+            Util.arrayFillNonAtomic(pukValue, (short) 0, CardConstants.PUK_MAX_SIZE, (byte) 0);
+            Util.arrayCopyNonAtomic(buf, newPukOffset, pukValue, (short) 0, newPukLen);
+            pukLen = newPukLen;
+            wrapMasterKeyIntoSlot(tmpMk, buf, newPukOffset, newPukLen, pukSalt, pukWrapIv, wrappedMkByPuk);
+            puk.resetAndUnblock();
+            firstLoginFlags = (byte) (firstLoginFlags & ~CardConstants.FLAG_MUST_CHANGE_PUK);
+        } finally {
+            Util.arrayFillNonAtomic(tmpMk, (short) 0, AES_BLOCK_SIZE, (byte) 0);
+        }
     }
 
     private void lockCard() {
         cardLocked = true;
         pin.reset();
+        sessionMasterKey.clearKey();
+    }
+
+    // =========================================================================
+    // KDF (ITERATED SHA-256) & KEY WRAPPING 3 KHE CHO MASTER KEY
+    // =========================================================================
+
+    private void deriveKek(byte[] secret, short secretOff, short secretLen, byte[] salt16, byte[] outKek16) {
+        // Vong 0: H0 = SHA-256(secret || salt || domainTag)
+        sha256.reset();
+        sha256.update(secret, secretOff, secretLen);
+        sha256.update(salt16, (short) 0, SALT_LEN);
+        sha256.doFinal(KDF_DOMAIN_TAG, (short) 0, (short) KDF_DOMAIN_TAG.length, kdfDigestBuf, (short) 0);
+
+        // Vong 1..N-1: Hi = SHA-256(H_{i-1} || secret || salt)
+        for (short i = 1; i < KDF_ITERATIONS; i++) {
+            sha256.reset();
+            sha256.update(kdfDigestBuf, (short) 0, (short) 32);
+            sha256.update(secret, secretOff, secretLen);
+            sha256.doFinal(salt16, (short) 0, SALT_LEN, kdfDigestBuf, (short) 0);
+        }
+
+        Util.arrayCopyNonAtomic(kdfDigestBuf, (short) 0, outKek16, (short) 0, AES_BLOCK_SIZE);
+        Util.arrayFillNonAtomic(kdfDigestBuf, (short) 0, (short) 32, (byte) 0);
+    }
+
+    private void computeMasterKeyKcv(byte[] mk16, short mkOff, byte[] outKcv16, short outOff) {
+        sha256.reset();
+        sha256.update(mk16, mkOff, AES_BLOCK_SIZE);
+        sha256.doFinal(MK_KCV_TAG, (short) 0, (short) MK_KCV_TAG.length, kdfDigestBuf, (short) 0);
+        Util.arrayCopyNonAtomic(kdfDigestBuf, (short) 0, outKcv16, outOff, AES_BLOCK_SIZE);
+        Util.arrayFillNonAtomic(kdfDigestBuf, (short) 0, (short) 32, (byte) 0);
+    }
+
+    private void wrapMasterKeyIntoSlot(
+            byte[] mk16, byte[] secret, short secretOff, short secretLen,
+            byte[] slotSalt16, byte[] slotWrapIv16, byte[] slotWrappedOut32) {
+        secureRandom.generateData(slotSalt16, (short) 0, SALT_LEN);
+        secureRandom.generateData(slotWrapIv16, (short) 0, AES_BLOCK_SIZE);
+
+        byte[] kek16 = new byte[AES_BLOCK_SIZE];
+        byte[] plain32 = new byte[WRAPPED_MK_LEN];
+        try {
+            deriveKek(secret, secretOff, secretLen, slotSalt16, kek16);
+            tempKekKey.setKey(kek16, (short) 0);
+            Util.arrayCopyNonAtomic(mk16, (short) 0, plain32, (short) 0, AES_BLOCK_SIZE);
+            computeMasterKeyKcv(mk16, (short) 0, plain32, AES_BLOCK_SIZE);
+            aesCipher.init(tempKekKey, Cipher.MODE_ENCRYPT, slotWrapIv16, (short) 0, AES_BLOCK_SIZE);
+            aesCipher.doFinal(plain32, (short) 0, WRAPPED_MK_LEN, slotWrappedOut32, (short) 0);
+        } finally {
+            Util.arrayFillNonAtomic(kek16, (short) 0, AES_BLOCK_SIZE, (byte) 0);
+            Util.arrayFillNonAtomic(plain32, (short) 0, WRAPPED_MK_LEN, (byte) 0);
+            tempKekKey.clearKey();
+        }
+    }
+
+    private void unwrapMasterKeyFromSlot(
+            byte[] secret, short secretOff, short secretLen,
+            byte[] slotSalt16, byte[] slotWrapIv16, byte[] slotWrappedIn32, byte[] outMk16) {
+        byte[] kek16 = new byte[AES_BLOCK_SIZE];
+        byte[] plain32 = new byte[WRAPPED_MK_LEN];
+        byte[] expectedKcv = new byte[AES_BLOCK_SIZE];
+        try {
+            deriveKek(secret, secretOff, secretLen, slotSalt16, kek16);
+            tempKekKey.setKey(kek16, (short) 0);
+            aesCipher.init(tempKekKey, Cipher.MODE_DECRYPT, slotWrapIv16, (short) 0, AES_BLOCK_SIZE);
+            aesCipher.doFinal(slotWrappedIn32, (short) 0, WRAPPED_MK_LEN, plain32, (short) 0);
+            computeMasterKeyKcv(plain32, (short) 0, expectedKcv, (short) 0);
+            if (Util.arrayCompare(plain32, AES_BLOCK_SIZE, expectedKcv, (short) 0, AES_BLOCK_SIZE) != 0) {
+                Util.arrayFillNonAtomic(outMk16, (short) 0, AES_BLOCK_SIZE, (byte) 0);
+                ISOException.throwIt(CardConstants.SW_KEY_UNWRAP_FAILED);
+            }
+            Util.arrayCopyNonAtomic(plain32, (short) 0, outMk16, (short) 0, AES_BLOCK_SIZE);
+        } finally {
+            Util.arrayFillNonAtomic(kek16, (short) 0, AES_BLOCK_SIZE, (byte) 0);
+            Util.arrayFillNonAtomic(plain32, (short) 0, WRAPPED_MK_LEN, (byte) 0);
+            Util.arrayFillNonAtomic(expectedKcv, (short) 0, AES_BLOCK_SIZE, (byte) 0);
+            tempKekKey.clearKey();
+        }
+    }
+
+    private void wrapMasterKeyIntoAllSlots(
+            byte[] mk16, byte[] curPin, short curPinOff, short curPinLen,
+            byte[] curPuk, short curPukOff, short curPukLen) {
+        wrapMasterKeyIntoSlot(mk16, curPin, curPinOff, curPinLen, pinSalt, pinWrapIv, wrappedMkByPin);
+        wrapMasterKeyIntoSlot(mk16, curPuk, curPukOff, curPukLen, pukSalt, pukWrapIv, wrappedMkByPuk);
+        wrapMasterKeyIntoSlot(
+                mk16,
+                CardConstants.ADMIN_RECOVERY_SECRET, (short) 0, (short) CardConstants.ADMIN_RECOVERY_SECRET.length,
+                adminSalt, adminWrapIv, wrappedMkByAdmin);
     }
 
     // =========================================================================
@@ -393,7 +577,7 @@ public class FootballMemberApplet extends Applet {
         byte[] padded = new byte[paddedLen];
         Util.arrayCopyNonAtomic(buf, ISO7816.OFFSET_CDATA, padded, (short) 0, len);
 
-        aesCipher.init(aesKey, Cipher.MODE_ENCRYPT, aesIv, (short) 0, AES_BLOCK_SIZE);
+        aesCipher.init(sessionMasterKey, Cipher.MODE_ENCRYPT, aesIv, (short) 0, AES_BLOCK_SIZE);
         encryptedInfoLen = aesCipher.doFinal(padded, (short) 0, paddedLen, encryptedPersonalInfo, (short) 0);
         plainInfoLen = len;
 
@@ -408,7 +592,7 @@ public class FootballMemberApplet extends Applet {
             return;
         }
         byte[] buf = apdu.getBuffer();
-        aesCipher.init(aesKey, Cipher.MODE_DECRYPT, aesIv, (short) 0, AES_BLOCK_SIZE);
+        aesCipher.init(sessionMasterKey, Cipher.MODE_DECRYPT, aesIv, (short) 0, AES_BLOCK_SIZE);
         aesCipher.doFinal(encryptedPersonalInfo, (short) 0, encryptedInfoLen, buf, (short) 0);
         apdu.setOutgoingAndSend((short) 0, plainInfoLen);
     }
@@ -464,7 +648,7 @@ public class FootballMemberApplet extends Applet {
             if (paddedLen > stagingAvatarLen) {
                 Util.arrayFillNonAtomic(avatarWorkBuffer, stagingAvatarLen, (short) (paddedLen - stagingAvatarLen), (byte) 0);
             }
-            aesCipher.init(aesKey, Cipher.MODE_ENCRYPT, aesIv, (short) 0, AES_BLOCK_SIZE);
+            aesCipher.init(sessionMasterKey, Cipher.MODE_ENCRYPT, aesIv, (short) 0, AES_BLOCK_SIZE);
             encryptedAvatarLen = aesCipher.doFinal(avatarWorkBuffer, (short) 0, paddedLen, encryptedAvatar, (short) 0);
             plainAvatarLen = stagingAvatarLen;
             stagingAvatarLen = 0;
@@ -489,7 +673,7 @@ public class FootballMemberApplet extends Applet {
             return;
         }
 
-        aesCipher.init(aesKey, Cipher.MODE_DECRYPT, aesIv, (short) 0, AES_BLOCK_SIZE);
+        aesCipher.init(sessionMasterKey, Cipher.MODE_DECRYPT, aesIv, (short) 0, AES_BLOCK_SIZE);
         aesCipher.doFinal(encryptedAvatar, (short) 0, encryptedAvatarLen, avatarWorkBuffer, (short) 0);
 
         short remain = (short) (plainAvatarLen - offset);
@@ -706,16 +890,14 @@ public class FootballMemberApplet extends Applet {
     private static final byte SNAPSHOT_VER_1   = (byte) '1';
     private static final byte SNAPSHOT_VER_2   = (byte) '2';
     private static final byte SNAPSHOT_VER_3   = (byte) '3';
+    private static final byte SNAPSHOT_VER_4   = (byte) '4';
 
     /**
-     * Xuat toan bo trang thai EEPROM cua the ao (PIN, PUK, cardId, AES key/IV/ciphertext,
-     * so du, diem, tong chi tieu, lich su 5 giao dich, cap khoa RSA-1024, anh dai dien ma hoa, co kich hoat) ra mang byte.
-     * Ham nay khong the goi qua APDU, chi dung boi tang luu tru jCardSim.
+     * Xuat toan bo trang thai EEPROM cua the ao theo dinh dang FBC4:
+     * KHONG bao gio luu Master Key (MK) dang ro! Chi luu 3 khe boc khoa (PIN Slot, PUK Slot, Admin Slot),
+     * IV ma hoa du lieu, ban ma ca nhan & anh dai dien, tai chinh, lich su giao dich, cap khoa RSA va co kich hoat.
      */
     public byte[] exportEepromSnapshot() {
-        byte[] aesRaw = new byte[AES_BLOCK_SIZE];
-        aesKey.getKey(aesRaw, (short) 0);
-
         byte[] rsaMod = new byte[128];
         short rsaModLen = rsaPublicKey.getModulus(rsaMod, (short) 0);
         byte[] rsaPubExp = new byte[16];
@@ -724,13 +906,15 @@ public class FootballMemberApplet extends Applet {
         short rsaPrivExpLen = rsaPrivateKey.getExponent(rsaPrivExp, (short) 0);
 
         short totalLen = (short) (
-                4                           // magic (FBC3)
+                4                           // magic (FBC4)
                 + 1 + pinLen + 1            // pinLen + pinValue + pinTries
                 + 1 + pukLen + 1            // pukLen + pukValue + pukTries
                 + 1                         // cardLocked
                 + 2 + cardIdLen             // cardIdLen + cardId
-                + AES_BLOCK_SIZE            // aesRaw
-                + AES_BLOCK_SIZE            // aesIv
+                + KEY_SLOT_SIZE             // Khe 1: pinSalt(16) + pinWrapIv(16) + wrappedMkByPin(32)
+                + KEY_SLOT_SIZE             // Khe 2: pukSalt(16) + pukWrapIv(16) + wrappedMkByPuk(32)
+                + KEY_SLOT_SIZE             // Khe 3: adminSalt(16) + adminWrapIv(16) + wrappedMkByAdmin(32)
+                + AES_BLOCK_SIZE            // aesIv (IV du lieu)
                 + 2 + 2 + encryptedInfoLen  // plainInfoLen + encryptedInfoLen + encryptedPersonalInfo
                 + 4 + 4 + 4                 // balance + loyaltyPoints + totalSpent
                 + 1 + 1 + txHistoryBuffer.length
@@ -738,7 +922,7 @@ public class FootballMemberApplet extends Applet {
                 + 2 + rsaPubExpLen
                 + 2 + rsaPrivExpLen
                 + 2 + 2 + encryptedAvatarLen // plainAvatarLen + encryptedAvatarLen + encryptedAvatar
-                + 1                         // firstLoginFlags (FBC3)
+                + 1                         // firstLoginFlags
         );
 
         byte[] out = new byte[totalLen];
@@ -747,7 +931,7 @@ public class FootballMemberApplet extends Applet {
         out[pos++] = SNAPSHOT_MAGIC_0;
         out[pos++] = SNAPSHOT_MAGIC_1;
         out[pos++] = SNAPSHOT_MAGIC_2;
-        out[pos++] = SNAPSHOT_VER_3;
+        out[pos++] = SNAPSHOT_VER_4;
 
         out[pos++] = pinLen;
         Util.arrayCopyNonAtomic(pinValue, (short) 0, out, pos, pinLen);
@@ -766,8 +950,10 @@ public class FootballMemberApplet extends Applet {
         Util.arrayCopyNonAtomic(cardId, (short) 0, out, pos, cardIdLen);
         pos += cardIdLen;
 
-        Util.arrayCopyNonAtomic(aesRaw, (short) 0, out, pos, AES_BLOCK_SIZE);
-        pos += AES_BLOCK_SIZE;
+        // 5. Ghi 3 khe boc Master Key (tuyet doi KHONG ghi MK ban ro!) + IV du lieu
+        pos = writeSlot(out, pos, pinSalt, pinWrapIv, wrappedMkByPin);
+        pos = writeSlot(out, pos, pukSalt, pukWrapIv, wrappedMkByPuk);
+        pos = writeSlot(out, pos, adminSalt, adminWrapIv, wrappedMkByAdmin);
         Util.arrayCopyNonAtomic(aesIv, (short) 0, out, pos, AES_BLOCK_SIZE);
         pos += AES_BLOCK_SIZE;
 
@@ -815,27 +1001,48 @@ public class FootballMemberApplet extends Applet {
             pos += encryptedAvatarLen;
         }
 
-        // 10. Co bat buoc doi PIN/PUK lan dau (FBC3)
+        // 10. Co bat buoc doi PIN/PUK lan dau
         out[pos++] = firstLoginFlags;
 
         // Xoa key tam trong RAM
-        Util.arrayFillNonAtomic(aesRaw, (short) 0, AES_BLOCK_SIZE, (byte) 0);
         Util.arrayFillNonAtomic(rsaPrivExp, (short) 0, (short) rsaPrivExp.length, (byte) 0);
         return out;
     }
 
+    private static short writeSlot(byte[] out, short pos, byte[] salt16, byte[] iv16, byte[] wrapped32) {
+        Util.arrayCopyNonAtomic(salt16, (short) 0, out, pos, SALT_LEN);
+        pos += SALT_LEN;
+        Util.arrayCopyNonAtomic(iv16, (short) 0, out, pos, AES_BLOCK_SIZE);
+        pos += AES_BLOCK_SIZE;
+        Util.arrayCopyNonAtomic(wrapped32, (short) 0, out, pos, WRAPPED_MK_LEN);
+        pos += WRAPPED_MK_LEN;
+        return pos;
+    }
+
+    private static short readSlot(byte[] in, short pos, byte[] salt16, byte[] iv16, byte[] wrapped32) {
+        Util.arrayCopyNonAtomic(in, pos, salt16, (short) 0, SALT_LEN);
+        pos += SALT_LEN;
+        Util.arrayCopyNonAtomic(in, pos, iv16, (short) 0, AES_BLOCK_SIZE);
+        pos += AES_BLOCK_SIZE;
+        Util.arrayCopyNonAtomic(in, pos, wrapped32, (short) 0, WRAPPED_MK_LEN);
+        pos += WRAPPED_MK_LEN;
+        return pos;
+    }
+
     /**
-     * Khoi phuc toan bo trang thai EEPROM tu mang byte da luu (ho tro FBC1, FBC2 va FBC3).
-     * Luon reset phien xac thuc PIN (yeu cau nhap PIN khi su dung).
+     * Khoi phuc toan bo trang thai EEPROM tu mang byte da luu (ho tro FBC1, FBC2, FBC3 cu va FBC4 3-Slot moi).
+     * The cu (FBC1/2/3) duoc tu dong nang cap boc Master Key vao 3 khe khi nap; luon xoa sessionMasterKey trong RAM.
      */
     public void importEepromSnapshot(byte[] data) {
         if (data == null || data.length < 32
                 || data[0] != SNAPSHOT_MAGIC_0
                 || data[1] != SNAPSHOT_MAGIC_1
                 || data[2] != SNAPSHOT_MAGIC_2
-                || (data[3] != SNAPSHOT_VER_1 && data[3] != SNAPSHOT_VER_2 && data[3] != SNAPSHOT_VER_3)) {
+                || (data[3] != SNAPSHOT_VER_1 && data[3] != SNAPSHOT_VER_2
+                    && data[3] != SNAPSHOT_VER_3 && data[3] != SNAPSHOT_VER_4)) {
             ISOException.throwIt(ISO7816.SW_DATA_INVALID);
         }
+        sessionMasterKey.clearKey();
         byte version = data[3];
 
         short pos = 4;
@@ -894,9 +1101,18 @@ public class FootballMemberApplet extends Applet {
         cardIdLen = savedCardIdLen;
         pos += savedCardIdLen;
 
-        // 5. AES Key, IV & Thong tin ca nhan da ma hoa
-        aesKey.setKey(data, pos);
-        pos += AES_BLOCK_SIZE;
+        // 5. Khe boc Master Key (FBC4) hoac tu dong nang cap tu khoa AES cu (FBC1/2/3) + IV du lieu
+        if (version == SNAPSHOT_VER_4) {
+            pos = readSlot(data, pos, pinSalt, pinWrapIv, wrappedMkByPin);
+            pos = readSlot(data, pos, pukSalt, pukWrapIv, wrappedMkByPuk);
+            pos = readSlot(data, pos, adminSalt, adminWrapIv, wrappedMkByAdmin);
+        } else {
+            byte[] legacyRawMk = new byte[AES_BLOCK_SIZE];
+            Util.arrayCopyNonAtomic(data, pos, legacyRawMk, (short) 0, AES_BLOCK_SIZE);
+            pos += AES_BLOCK_SIZE;
+            wrapMasterKeyIntoAllSlots(legacyRawMk, pinValue, (short) 0, pinLen, pukValue, (short) 0, pukLen);
+            Util.arrayFillNonAtomic(legacyRawMk, (short) 0, AES_BLOCK_SIZE, (byte) 0);
+        }
         Util.arrayCopyNonAtomic(data, pos, aesIv, (short) 0, AES_BLOCK_SIZE);
         pos += AES_BLOCK_SIZE;
 
@@ -943,12 +1159,13 @@ public class FootballMemberApplet extends Applet {
         rsaPrivateKey.setExponent(data, pos, rsaPrivExpLen);
         pos += rsaPrivExpLen;
 
-        // 9. Anh dai dien da ma hoa (co o FBC2 va FBC3)
+        // 9. Anh dai dien da ma hoa (co o FBC2, FBC3 va FBC4)
         Util.arrayFillNonAtomic(encryptedAvatar, (short) 0, (short) encryptedAvatar.length, (byte) 0);
         encryptedAvatarLen = 0;
         plainAvatarLen = 0;
         stagingAvatarLen = 0;
-        if ((version == SNAPSHOT_VER_2 || version == SNAPSHOT_VER_3) && (short) (pos + 4) <= data.length) {
+        if ((version == SNAPSHOT_VER_2 || version == SNAPSHOT_VER_3 || version == SNAPSHOT_VER_4)
+                && (short) (pos + 4) <= data.length) {
             plainAvatarLen = Util.getShort(data, pos);
             pos += 2;
             short savedAvEncLen = Util.getShort(data, pos);
@@ -964,8 +1181,8 @@ public class FootballMemberApplet extends Applet {
             }
         }
 
-        // 10. Co bat buoc doi PIN/PUK lan dau (FBC3; cac the cu FBC1/FBC2 mac dinh = 0)
-        if (version == SNAPSHOT_VER_3 && pos < data.length) {
+        // 10. Co bat buoc doi PIN/PUK lan dau (FBC3/FBC4; the cu FBC1/FBC2 mac dinh = 0)
+        if ((version == SNAPSHOT_VER_3 || version == SNAPSHOT_VER_4) && pos < data.length) {
             firstLoginFlags = data[pos++];
         } else {
             firstLoginFlags = 0;
@@ -980,10 +1197,18 @@ public class FootballMemberApplet extends Applet {
     }
 
     /**
-     * Huy trang thai da xac thuc PIN hien tai (khi nguoi dung huy doi PIN/PUK lan dau).
+     * Huy trang thai da xac thuc PIN & xoa Master Key tam trong RAM.
      */
     public void resetPinValidation() {
         pin.reset();
+        sessionMasterKey.clearKey();
+    }
+
+    /**
+     * Kiem tra Master Key co dang duoc giai ma nam trong RAM (sau khi xac thuc PIN) hay khong.
+     */
+    public boolean isSessionMasterKeyLoaded() {
+        return sessionMasterKey.isInitialized();
     }
 
     /**
@@ -996,43 +1221,84 @@ public class FootballMemberApplet extends Applet {
     }
 
     /**
-     * Tang Quan tri Admin (jCardSim): Giai ma thong tin ca nhan tren EEPROM ma khong lam thay doi trang thai PIN/PUK.
+     * Tang Quan tri Admin (jCardSim): Mo Khe 3 bang Admin Recovery Secret de giai ma thong tin ca nhan
+     * (khong luu MK dang ro va khong lam thay doi trang thai phien PIN).
      */
     public byte[] adminDecryptPersonalInfo() {
+        return adminDecryptPersonalInfo(CardConstants.ADMIN_RECOVERY_SECRET);
+    }
+
+    public byte[] adminDecryptPersonalInfo(byte[] adminSecret) {
         if (encryptedInfoLen <= 0 || plainInfoLen <= 0) {
             return new byte[0];
         }
+        if (adminSecret == null || adminSecret.length == 0) {
+            ISOException.throwIt(CardConstants.SW_KEY_UNWRAP_FAILED);
+        }
+        byte[] tmpMk = new byte[AES_BLOCK_SIZE];
         byte[] decrypted = new byte[encryptedInfoLen];
-        aesCipher.init(aesKey, Cipher.MODE_DECRYPT, aesIv, (short) 0, AES_BLOCK_SIZE);
-        aesCipher.doFinal(encryptedPersonalInfo, (short) 0, encryptedInfoLen, decrypted, (short) 0);
-        byte[] out = new byte[plainInfoLen];
-        Util.arrayCopyNonAtomic(decrypted, (short) 0, out, (short) 0, plainInfoLen);
-        Util.arrayFillNonAtomic(decrypted, (short) 0, (short) decrypted.length, (byte) 0);
-        return out;
+        try {
+            unwrapMasterKeyFromSlot(adminSecret, (short) 0, (short) adminSecret.length,
+                    adminSalt, adminWrapIv, wrappedMkByAdmin, tmpMk);
+            tempKekKey.setKey(tmpMk, (short) 0);
+            aesCipher.init(tempKekKey, Cipher.MODE_DECRYPT, aesIv, (short) 0, AES_BLOCK_SIZE);
+            aesCipher.doFinal(encryptedPersonalInfo, (short) 0, encryptedInfoLen, decrypted, (short) 0);
+            byte[] out = new byte[plainInfoLen];
+            Util.arrayCopyNonAtomic(decrypted, (short) 0, out, (short) 0, plainInfoLen);
+            return out;
+        } finally {
+            Util.arrayFillNonAtomic(tmpMk, (short) 0, AES_BLOCK_SIZE, (byte) 0);
+            Util.arrayFillNonAtomic(decrypted, (short) 0, (short) decrypted.length, (byte) 0);
+            tempKekKey.clearKey();
+        }
     }
 
     /**
-     * Tang Quan tri Admin (jCardSim): Giai ma anh dai dien tren EEPROM ma khong lam thay doi trang thai PIN/PUK.
+     * Tang Quan tri Admin (jCardSim): Mo Khe 3 bang Admin Recovery Secret de giai ma anh dai dien.
      */
     public byte[] adminDecryptAvatar() {
+        return adminDecryptAvatar(CardConstants.ADMIN_RECOVERY_SECRET);
+    }
+
+    public byte[] adminDecryptAvatar(byte[] adminSecret) {
         if (encryptedAvatarLen <= 0 || plainAvatarLen <= 0) {
             return new byte[0];
         }
+        if (adminSecret == null || adminSecret.length == 0) {
+            ISOException.throwIt(CardConstants.SW_KEY_UNWRAP_FAILED);
+        }
+        byte[] tmpMk = new byte[AES_BLOCK_SIZE];
         byte[] decrypted = new byte[encryptedAvatarLen];
-        aesCipher.init(aesKey, Cipher.MODE_DECRYPT, aesIv, (short) 0, AES_BLOCK_SIZE);
-        aesCipher.doFinal(encryptedAvatar, (short) 0, encryptedAvatarLen, decrypted, (short) 0);
-        byte[] out = new byte[plainAvatarLen];
-        Util.arrayCopyNonAtomic(decrypted, (short) 0, out, (short) 0, plainAvatarLen);
-        Util.arrayFillNonAtomic(decrypted, (short) 0, (short) decrypted.length, (byte) 0);
-        return out;
+        try {
+            unwrapMasterKeyFromSlot(adminSecret, (short) 0, (short) adminSecret.length,
+                    adminSalt, adminWrapIv, wrappedMkByAdmin, tmpMk);
+            tempKekKey.setKey(tmpMk, (short) 0);
+            aesCipher.init(tempKekKey, Cipher.MODE_DECRYPT, aesIv, (short) 0, AES_BLOCK_SIZE);
+            aesCipher.doFinal(encryptedAvatar, (short) 0, encryptedAvatarLen, decrypted, (short) 0);
+            byte[] out = new byte[plainAvatarLen];
+            Util.arrayCopyNonAtomic(decrypted, (short) 0, out, (short) 0, plainAvatarLen);
+            return out;
+        } finally {
+            Util.arrayFillNonAtomic(tmpMk, (short) 0, AES_BLOCK_SIZE, (byte) 0);
+            Util.arrayFillNonAtomic(decrypted, (short) 0, (short) decrypted.length, (byte) 0);
+            tempKekKey.clearKey();
+        }
     }
 
     /**
-     * Tang Quan tri Admin (jCardSim): Cap nhat thong tin ca nhan (va tuy chon anh dai dien) ma hoa bang khoa AES cua chinh the,
+     * Tang Quan tri Admin (jCardSim): Mo Khe 3 bang Admin Recovery Secret de cap nhat ho so & anh ma hoa bang Master Key,
      * giu nguyen PIN, PUK, so du, diem, lich su giao dich va cap khoa RSA.
      */
     public void adminUpdateProfile(byte[] newCardIdBytes, byte[] plainInfoBytes,
                                    byte[] plainAvatarBytes, boolean updateAvatar) {
+        adminUpdateProfile(CardConstants.ADMIN_RECOVERY_SECRET, newCardIdBytes, plainInfoBytes, plainAvatarBytes, updateAvatar);
+    }
+
+    public void adminUpdateProfile(byte[] adminSecret, byte[] newCardIdBytes, byte[] plainInfoBytes,
+                                   byte[] plainAvatarBytes, boolean updateAvatar) {
+        if (adminSecret == null || adminSecret.length == 0) {
+            ISOException.throwIt(CardConstants.SW_KEY_UNWRAP_FAILED);
+        }
         if (newCardIdBytes != null && newCardIdBytes.length > 0) {
             if (newCardIdBytes.length > MAX_CARD_ID_LEN) {
                 ISOException.throwIt(CardConstants.SW_DATA_TOO_LARGE);
@@ -1041,37 +1307,94 @@ public class FootballMemberApplet extends Applet {
             Util.arrayCopyNonAtomic(newCardIdBytes, (short) 0, cardId, (short) 0, (short) newCardIdBytes.length);
             cardIdLen = (short) newCardIdBytes.length;
         }
-        if (plainInfoBytes != null && plainInfoBytes.length > 0) {
-            if (plainInfoBytes.length > MAX_INFO_PLAIN_LEN) {
-                ISOException.throwIt(CardConstants.SW_DATA_TOO_LARGE);
-            }
-            short len = (short) plainInfoBytes.length;
-            short paddedLen = (short) (((len + AES_BLOCK_SIZE - 1) / AES_BLOCK_SIZE) * AES_BLOCK_SIZE);
-            byte[] padded = new byte[paddedLen];
-            Util.arrayCopyNonAtomic(plainInfoBytes, (short) 0, padded, (short) 0, len);
-            aesCipher.init(aesKey, Cipher.MODE_ENCRYPT, aesIv, (short) 0, AES_BLOCK_SIZE);
-            encryptedInfoLen = aesCipher.doFinal(padded, (short) 0, paddedLen, encryptedPersonalInfo, (short) 0);
-            plainInfoLen = len;
-            Util.arrayFillNonAtomic(padded, (short) 0, paddedLen, (byte) 0);
-        }
-        if (updateAvatar) {
-            Util.arrayFillNonAtomic(encryptedAvatar, (short) 0, (short) encryptedAvatar.length, (byte) 0);
-            if (plainAvatarBytes == null || plainAvatarBytes.length == 0) {
-                encryptedAvatarLen = 0;
-                plainAvatarLen = 0;
-            } else {
-                if (plainAvatarBytes.length > CardConstants.MAX_AVATAR_PLAIN_LEN) {
+
+        byte[] tmpMk = new byte[AES_BLOCK_SIZE];
+        try {
+            unwrapMasterKeyFromSlot(adminSecret, (short) 0, (short) adminSecret.length,
+                    adminSalt, adminWrapIv, wrappedMkByAdmin, tmpMk);
+            tempKekKey.setKey(tmpMk, (short) 0);
+
+            if (plainInfoBytes != null && plainInfoBytes.length > 0) {
+                if (plainInfoBytes.length > MAX_INFO_PLAIN_LEN) {
                     ISOException.throwIt(CardConstants.SW_DATA_TOO_LARGE);
                 }
-                short len = (short) plainAvatarBytes.length;
+                short len = (short) plainInfoBytes.length;
                 short paddedLen = (short) (((len + AES_BLOCK_SIZE - 1) / AES_BLOCK_SIZE) * AES_BLOCK_SIZE);
                 byte[] padded = new byte[paddedLen];
-                Util.arrayCopyNonAtomic(plainAvatarBytes, (short) 0, padded, (short) 0, len);
-                aesCipher.init(aesKey, Cipher.MODE_ENCRYPT, aesIv, (short) 0, AES_BLOCK_SIZE);
-                encryptedAvatarLen = aesCipher.doFinal(padded, (short) 0, paddedLen, encryptedAvatar, (short) 0);
-                plainAvatarLen = len;
-                Util.arrayFillNonAtomic(padded, (short) 0, paddedLen, (byte) 0);
+                try {
+                    Util.arrayCopyNonAtomic(plainInfoBytes, (short) 0, padded, (short) 0, len);
+                    aesCipher.init(tempKekKey, Cipher.MODE_ENCRYPT, aesIv, (short) 0, AES_BLOCK_SIZE);
+                    encryptedInfoLen = aesCipher.doFinal(padded, (short) 0, paddedLen, encryptedPersonalInfo, (short) 0);
+                    plainInfoLen = len;
+                } finally {
+                    Util.arrayFillNonAtomic(padded, (short) 0, paddedLen, (byte) 0);
+                }
             }
+            if (updateAvatar) {
+                Util.arrayFillNonAtomic(encryptedAvatar, (short) 0, (short) encryptedAvatar.length, (byte) 0);
+                if (plainAvatarBytes == null || plainAvatarBytes.length == 0) {
+                    encryptedAvatarLen = 0;
+                    plainAvatarLen = 0;
+                } else {
+                    if (plainAvatarBytes.length > CardConstants.MAX_AVATAR_PLAIN_LEN) {
+                        ISOException.throwIt(CardConstants.SW_DATA_TOO_LARGE);
+                    }
+                    short len = (short) plainAvatarBytes.length;
+                    short paddedLen = (short) (((len + AES_BLOCK_SIZE - 1) / AES_BLOCK_SIZE) * AES_BLOCK_SIZE);
+                    byte[] padded = new byte[paddedLen];
+                    try {
+                        Util.arrayCopyNonAtomic(plainAvatarBytes, (short) 0, padded, (short) 0, len);
+                        aesCipher.init(tempKekKey, Cipher.MODE_ENCRYPT, aesIv, (short) 0, AES_BLOCK_SIZE);
+                        encryptedAvatarLen = aesCipher.doFinal(padded, (short) 0, paddedLen, encryptedAvatar, (short) 0);
+                        plainAvatarLen = len;
+                    } finally {
+                        Util.arrayFillNonAtomic(padded, (short) 0, paddedLen, (byte) 0);
+                    }
+                }
+            }
+        } finally {
+            Util.arrayFillNonAtomic(tmpMk, (short) 0, AES_BLOCK_SIZE, (byte) 0);
+            tempKekKey.clearKey();
+        }
+    }
+
+    /**
+     * Khoi phuc khan cap bang Khe 3 (Admin Recovery Key) khi chu the quen CA PIN LAN PUK:
+     * Mo Khe 3 lay lai Master Key goc -> dat lai PIN & PUK moi -> boc lai Khe 1 & Khe 2 -> giu nguyen toan bo du lieu!
+     */
+    public void adminRecoverPinAndPuk(byte[] adminSecret, byte[] newPin, byte[] newPuk) {
+        if (adminSecret == null || adminSecret.length == 0) {
+            ISOException.throwIt(CardConstants.SW_KEY_UNWRAP_FAILED);
+        }
+        if (newPin == null || newPin.length < 4 || newPin.length > CardConstants.PIN_MAX_SIZE
+                || newPuk == null || newPuk.length < 4 || newPuk.length > CardConstants.PUK_MAX_SIZE) {
+            ISOException.throwIt(ISO7816.SW_WRONG_DATA);
+        }
+        byte[] tmpMk = new byte[AES_BLOCK_SIZE];
+        try {
+            unwrapMasterKeyFromSlot(adminSecret, (short) 0, (short) adminSecret.length,
+                    adminSalt, adminWrapIv, wrappedMkByAdmin, tmpMk);
+
+            pin.update(newPin, (short) 0, (byte) newPin.length);
+            Util.arrayFillNonAtomic(pinValue, (short) 0, CardConstants.PIN_MAX_SIZE, (byte) 0);
+            Util.arrayCopyNonAtomic(newPin, (short) 0, pinValue, (short) 0, (short) newPin.length);
+            pinLen = (byte) newPin.length;
+            pin.resetAndUnblock();
+
+            puk.update(newPuk, (short) 0, (byte) newPuk.length);
+            Util.arrayFillNonAtomic(pukValue, (short) 0, CardConstants.PUK_MAX_SIZE, (byte) 0);
+            Util.arrayCopyNonAtomic(newPuk, (short) 0, pukValue, (short) 0, (short) newPuk.length);
+            pukLen = (byte) newPuk.length;
+            puk.resetAndUnblock();
+
+            wrapMasterKeyIntoSlot(tmpMk, newPin, (short) 0, (short) newPin.length, pinSalt, pinWrapIv, wrappedMkByPin);
+            wrapMasterKeyIntoSlot(tmpMk, newPuk, (short) 0, (short) newPuk.length, pukSalt, pukWrapIv, wrappedMkByPuk);
+
+            cardLocked = false;
+            sessionMasterKey.clearKey();
+            firstLoginFlags = (byte) (CardConstants.FLAG_MUST_CHANGE_PIN | CardConstants.FLAG_MUST_CHANGE_PUK);
+        } finally {
+            Util.arrayFillNonAtomic(tmpMk, (short) 0, AES_BLOCK_SIZE, (byte) 0);
         }
     }
 

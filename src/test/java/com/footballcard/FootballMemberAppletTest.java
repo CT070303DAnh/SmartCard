@@ -576,4 +576,110 @@ public class FootballMemberAppletTest {
         assertEquals(SmartCardService.SW_RSA_AUTH_FAILED, fakeEx.sw);
         assertFalse(fakeCard.isRsaAuthenticatedSession());
     }
+
+    @Test
+    void testMasterKeyThreeSlotWrappingForgotPinAndAdminRecovery() throws Exception {
+        Path tempFile = Files.createTempFile("footballcard-mk-3slot-", ".eeprom");
+        Files.deleteIfExists(tempFile);
+        try {
+            SmartCardService svc = new SmartCardService();
+            svc.setStoragePath(tempFile);
+            svc.insertNewSimulatedCard();
+
+            // 1. Truoc khi nhap PIN -> Master Key KHONG nam trong RAM
+            assertFalse(svc.isSessionMasterKeyLoaded());
+            svc.verifyPin("123456");
+            assertTrue(svc.isSessionMasterKeyLoaded());
+
+            // Ghi du lieu ca nhan & anh dai dien (duoc ma hoa bang Master Key)
+            CardModels.MemberInfo origInfo = new CardModels.MemberInfo(
+                    "FC-2026-0888", "uid_mk", "Doan Minh Khanh", "0912345678", "12/12/1997", "FC MasterKey");
+            svc.savePersonalInfo(origInfo);
+
+            BufferedImage img = new BufferedImage(100, 100, BufferedImage.TYPE_INT_RGB);
+            Graphics2D g2 = img.createGraphics();
+            g2.setColor(new Color(0x059669));
+            g2.fillRect(0, 0, 100, 100);
+            g2.dispose();
+            byte[] origAvatar = SmartCardService.compressAvatar(img);
+            svc.saveAvatar(origAvatar);
+            svc.topUp(900_000);
+
+            String cipherBefore = svc.readEncryptedPersonalInfoHex();
+            assertFalse(cipherBefore.isEmpty());
+
+            // Kiem tra file EEPROM luu theo dinh dang FBC4 (khong luu MK ban ro)
+            byte[] rawFile = Files.readAllBytes(tempFile);
+            assertEquals((byte) 'F', rawFile[0]);
+            assertEquals((byte) 'B', rawFile[1]);
+            assertEquals((byte) 'C', rawFile[2]);
+            assertEquals((byte) '4', rawFile[3]);
+
+            // 2. Doi PIN & PUK -> boc lai Khe 1 & Khe 2 ma KHONG can ma hoa lai du lieu
+            svc.changePin("123456", "246810");
+            svc.changePuk("888888", "777666");
+            assertEquals(cipherBefore, svc.readEncryptedPersonalInfoHex());
+            assertEquals("Doan Minh Khanh", svc.readPersonalInfo().fullName);
+            assertArrayEquals(origAvatar, svc.readAvatar());
+
+            // 3. Quen PIN -> nhap sai 3 lan khoa the (Master Key bi xoa khoi RAM)
+            svc.resetPinSession();
+            assertFalse(svc.isSessionMasterKeyLoaded());
+            assertThrows(SmartCardService.CardException.class, () -> svc.verifyPin("000001"));
+            assertThrows(SmartCardService.CardException.class, () -> svc.verifyPin("000002"));
+            assertThrows(SmartCardService.CardException.class, () -> svc.verifyPin("000003"));
+            assertTrue(svc.getSummary().locked);
+            assertFalse(svc.isSessionMasterKeyLoaded());
+
+            // Mo khoa bang PUK moi (Khe 2) & cap lai PIN moi 135790 -> boc lai Khe 1 bang MK goc
+            svc.unblockPinWithPuk("777666", "135790");
+            assertFalse(svc.getSummary().locked);
+            assertFalse(svc.isSessionMasterKeyLoaded()); // phai dang nhap lai bang PIN moi
+
+            // Dang nhap bang PIN moi 135790 -> giai ma nguyen ven 100% du lieu & anh, ciphertext khong doi!
+            svc.verifyPin("135790");
+            assertTrue(svc.isSessionMasterKeyLoaded());
+            assertEquals(cipherBefore, svc.readEncryptedPersonalInfoHex());
+            assertEquals("Doan Minh Khanh", svc.readPersonalInfo().fullName);
+            assertEquals("FC MasterKey", svc.readPersonalInfo().teamName);
+            assertArrayEquals(origAvatar, svc.readAvatar());
+            svc.ejectCard();
+            assertFalse(svc.isSessionMasterKeyLoaded());
+
+            // 4. Quen CA PIN LAN PUK -> khoi phuc khan cap bang Khe 3 (Admin Recovery Key)
+            // Sai Admin secret -> bi tu choi voi SW_KEY_UNWRAP_FAILED
+            SmartCardService.CardException wrongAdminEx = assertThrows(
+                    SmartCardService.CardException.class,
+                    () -> SmartCardService.adminRecoverPinPukOnDisk(
+                            tempFile, "WRONG-ADMIN-KEY".getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                            "555666", "444333"));
+            assertEquals(CardConstants.SW_KEY_UNWRAP_FAILED & 0xFFFF, wrongAdminEx.sw);
+
+            // Dung Admin Recovery Key -> mo Khe 3 lay lai MK goc, dat lai PIN 555666 & PUK 444333
+            assertTrue(SmartCardService.adminRecoverPinPukOnDisk(tempFile, "555666", "444333"));
+
+            // Nap lai the o phien moi (mo phong khoi dong lai ung dung) -> xac nhan du lieu & anh van nguyen ven 100%!
+            SmartCardService svc2 = new SmartCardService();
+            svc2.switchCardFile(tempFile);
+            assertFalse(svc2.isSessionMasterKeyLoaded());
+            assertThrows(SmartCardService.CardException.class, () -> svc2.verifyPin("135790"));
+            svc2.verifyPin("555666");
+            assertTrue(svc2.isSessionMasterKeyLoaded());
+            assertTrue(svc2.getSummary().requiresFirstLoginChange());
+            assertEquals(cipherBefore, svc2.readEncryptedPersonalInfoHex());
+            assertEquals("Doan Minh Khanh", svc2.readPersonalInfo().fullName);
+            assertArrayEquals(origAvatar, svc2.readAvatar());
+            assertEquals(900_000, svc2.getSummary().balance);
+
+            // Kiem tra PUK moi 444333 tu khoi phuc Slot 3 hoat dong binh thuong
+            svc2.lockCardEmergency();
+            assertFalse(svc2.isSessionMasterKeyLoaded());
+            svc2.unblockPinWithPuk("444333", "987654");
+            svc2.verifyPin("987654");
+            assertEquals("Doan Minh Khanh", svc2.readPersonalInfo().fullName);
+            assertArrayEquals(origAvatar, svc2.readAvatar());
+        } finally {
+            Files.deleteIfExists(tempFile);
+        }
+    }
 }

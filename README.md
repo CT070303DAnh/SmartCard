@@ -8,9 +8,12 @@ Phần mềm thẻ thành viên sân bóng chạy mô phỏng thẻ thông minh 
    - PUK mặc định: `888888` (mở khóa & đặt lại PIN).
    - Khi cấp thẻ mới, **đăng nhập lần đầu bắt buộc đổi cả mã PIN và mã PUK** trước khi sử dụng thẻ.
    - Khóa thẻ khẩn cấp và kiểm tra trạng thái báo mất từ App Android.
-2. **Lưu & Mã hóa thông tin cá nhân bằng AES-128-CBC**:
-   - Sinh khóa AES-128 ngẫu nhiên ngay trên thẻ.
-   - Hỗ trợ xem trực tiếp bản mã (Hex) trong EEPROM để demo bảo mật.
+2. **Lưu & Mã hóa thông tin cá nhân & ảnh đại diện bằng Master Key (AES-128-CBC) + Bọc khóa 3 khe (KDF)**:
+   - Sinh **Master Key (MK)** AES-128 ngẫu nhiên ngay trong chip, **không bao giờ lưu MK bản rõ** trong EEPROM hay file `.eeprom` (`FBC4`).
+   - Bảo vệ MK qua 3 khe bọc khóa độc lập dùng **KDF Iterated SHA-256 (1.000 vòng + Salt 16B)** + **KCV 16B kiểm chứng toàn vẹn**:
+     - **Khe 1 (PIN Slot)**: Mở khóa MK nạp vào RAM tạm (`TYPE_AES_TRANSIENT_RESET`) khi xác thực PIN; tự xóa khi rút/khóa thẻ.
+     - **Khe 2 (PUK Slot)**: Khi quên PIN và mở khóa bằng PUK, chip giải mã Khe 2 lấy lại đúng MK gốc và bọc lại Khe 1 theo PIN mới — bảo toàn 100% dữ liệu & ảnh trên thẻ.
+     - **Khe 3 (Admin Recovery Slot)**: Cho phép Admin xem/sửa hồ sơ thẻ hoặc khôi phục khẩn cấp khi chủ thẻ quên cả PIN lẫn PUK.
 3. **Nạp tiền, Thanh toán sân & dịch vụ, Tích điểm & Đổi quà**:
    - Tự động phân hạng thành viên (*Đồng → Bạc → Vàng → VIP*) theo tổng chi tiêu với hệ số nhân điểm (`x1.0`, `x1.2`, `x1.5`, `x2.0`).
    - Lưu vòng đệm (Ring Buffer) **5 giao dịch gần nhất** ngay trong EEPROM thẻ.
@@ -30,7 +33,7 @@ Phần mềm thẻ thành viên sân bóng chạy mô phỏng thẻ thông minh 
 Hệ thống sử dụng mô hình **2 tầng lưu trữ**: bộ nhớ **EEPROM nội bộ trên Thẻ thông minh** (lưu bền vững qua file `data/virtual_card.eeprom`) và **Cloud Firestore (Firebase)** dùng chung với ứng dụng Android.
 
 ### 1. Cơ sở dữ liệu trên Thẻ thông minh (EEPROM Java Card)
-Lưu trữ trực tiếp trong `FootballMemberApplet` và đóng gói nhị phân (header `FBC3`) tại `data/cards/<cardId>.eeprom`:
+Lưu trữ trực tiếp trong `FootballMemberApplet` và đóng gói nhị phân (header `FBC4`, tương thích ngược `FBC1`/`FBC2`/`FBC3`) tại `data/cards/<cardId>.eeprom`:
 
 | Nhóm dữ liệu | Trường trong Applet | Kiểu / Kích thước | Quyền truy cập & Ghi chú |
 | :--- | :--- | :--- | :--- |
@@ -38,9 +41,10 @@ Lưu trữ trực tiếp trong `FootballMemberApplet` và đóng gói nhị phâ
 | | `puk` (`OwnerPIN`) | 4–8 bytes (mặc định `888888`) | Tối đa 5 lần sai, dùng mở khóa & đặt lại PIN |
 | | `firstLoginFlags` | `byte` (1 byte) | Bắt buộc đổi PIN (`0x01`) & PUK (`0x02`) ở lần đăng nhập đầu tiên của thẻ mới cấp |
 | | `cardLocked` | `boolean` (1 byte) | Tự động `true` khi sai PIN 3 lần hoặc khóa khẩn cấp |
-| **Định danh & AES** | `cardId`, `cardIdLen` | `byte[32]`, `short` | Công khai (`INS_GET_CARD_ID`) để POS tra cứu nhanh |
-| | `aesKey`, `aesIv` | 16 bytes + 16 bytes | Sinh ngẫu nhiên ngay trên thẻ, **chỉ lưu nội bộ thẻ** |
-| | `encryptedPersonalInfo` | `byte[224]` + `plainInfoLen` | Bản mã AES-128-CBC của chuỗi `cardId\|firebaseUid\|fullName\|phoneNumber\|dateOfBirth\|teamName` (đọc giải mã cần PIN) |
+| **Định danh & Master Key 3 khe** | `cardId`, `cardIdLen` | `byte[32]`, `short` | Công khai (`INS_GET_CARD_ID`) để POS tra cứu nhanh |
+| | `sessionMasterKey` | `AESKey` (`TRANSIENT_RESET`, 16B) | Chỉ tồn tại tạm trong RAM sau khi mở Khe 1 bằng PIN, tự xóa khi rút/khóa thẻ |
+| | `wrappedMkByPin` / `ByPuk` / `ByAdmin` | `3 × (16B salt + 16B IV + 32B cipher)` | 3 khe bọc cùng một Master Key bằng KDF Iterated SHA-256 (1.000 vòng) + KCV 16B; **không lưu MK bản rõ** |
+| | `aesIv`, `encryptedPersonalInfo`, `encryptedAvatar` | `16B IV`, `224B`, `6144B` | Bản mã AES-128-CBC bằng Master Key cho hồ sơ cá nhân & ảnh đại diện (đọc/ghi cần PIN) |
 | **Tài chính & Hạng** | `balance` | `int` (4 bytes, VND) | Số dư hiện tại trong thẻ |
 | | `loyaltyPoints` | `int` (4 bytes) | Điểm tích lũy (1 điểm / 10.000 VND × hệ số hạng) |
 | | `totalSpent` | `int` (4 bytes, VND) | Tổng chi tiêu để tự tính hạng: Đồng (`<2M`), Bạc (`>=2M`), Vàng (`>=5M`), VIP (`>=10M`) |

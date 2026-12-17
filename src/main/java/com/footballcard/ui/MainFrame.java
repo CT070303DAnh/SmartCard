@@ -2690,19 +2690,40 @@ public class MainFrame extends JFrame {
 
         String adminPuk = "888888";
         String resetPin = "123456";
+        String resetPuk = "888888";
+        boolean useAdminSlotRecovery = false;
         if (!lock) {
-            JPanel dlg = new JPanel(new MigLayout("wrap 2, insets 6, gap 8", "[right][200!, fill]"));
+            JPanel dlg = new JPanel(new MigLayout("wrap 2, insets 6, gap 8", "[right][220!, fill]"));
             dlg.setBackground(Color.WHITE);
-            JPasswordField pfPuk = UiTheme.passwordField("888888", "Mã PUK (mặc định: 888888)");
+            JCheckBox chkAdminRecovery = new JCheckBox("Khôi phục khẩn cấp bằng Khóa Quản trị (Slot 3)");
+            chkAdminRecovery.setBackground(Color.WHITE);
+            chkAdminRecovery.setFont(UiTheme.uiFont(Font.BOLD, 11));
+            chkAdminRecovery.setForeground(UiTheme.BRAND_NAVY);
+            chkAdminRecovery.setToolTipText("Dùng khi chủ thẻ quên cả PIN lẫn PUK cá nhân — giữ nguyên 100% dữ liệu mã hóa trên thẻ");
+
+            JPasswordField pfPuk = UiTheme.passwordField("888888", "Mã PUK hiện tại (mặc định: 888888)");
             JPasswordField pfPin = UiTheme.passwordField("123456", "PIN đặt lại (4-8 ký tự)");
-            dlg.add(UiTheme.formLabel("Mã PUK của thẻ:")); dlg.add(pfPuk, "h 30!");
+            JPasswordField pfNewPuk = UiTheme.passwordField("888888", "PUK đặt lại (4-8 ký tự)");
+            pfNewPuk.setEnabled(false);
+
+            chkAdminRecovery.addActionListener(ev -> {
+                boolean emergency = chkAdminRecovery.isSelected();
+                pfPuk.setEnabled(!emergency);
+                pfNewPuk.setEnabled(emergency);
+            });
+
+            dlg.add(chkAdminRecovery, "span 2, alignx left, gapbottom 4");
+            dlg.add(UiTheme.formLabel("Mã PUK hiện tại:")); dlg.add(pfPuk, "h 30!");
             dlg.add(UiTheme.formLabel("PIN đặt lại:")); dlg.add(pfPin, "h 30!");
+            dlg.add(UiTheme.formLabel("PUK đặt lại (Slot 3):")); dlg.add(pfNewPuk, "h 30!");
             int ok = JOptionPane.showConfirmDialog(this, dlg,
-                    "Mở khóa " + withCards.size() + " thẻ bằng mã PUK",
+                    "Mở khóa " + withCards.size() + " thẻ (PUK hoặc Khóa Quản trị Slot 3)",
                     JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
             if (ok != JOptionPane.OK_OPTION) return;
+            useAdminSlotRecovery = chkAdminRecovery.isSelected();
             adminPuk = new String(pfPuk.getPassword());
             resetPin = new String(pfPin.getPassword());
+            resetPuk = new String(pfNewPuk.getPassword());
         } else {
             int ok = JOptionPane.showConfirmDialog(this,
                     "Bạn có chắc muốn KHÓA " + withCards.size() + " thẻ thành viên đã chọn?\nCác thẻ bị khóa sẽ không thể giao dịch cho đến khi Admin mở khóa lại.",
@@ -2737,7 +2758,13 @@ public class MainFrame extends JFrame {
                     row.cardStatus = "locked";
                     appendApduLog("[ADMIN KHÓA THẺ] " + row.cardId + " (" + row.displayName + ")");
                 } else {
-                    if (isCurrentPosCard) {
+                    if (useAdminSlotRecovery) {
+                        if (isCurrentPosCard) {
+                            cardService.adminRecoverInsertedCardPinPuk(resetPin, resetPuk);
+                        } else {
+                            SmartCardService.adminRecoverPinPukOnDisk(cardFile, resetPin, resetPuk);
+                        }
+                    } else if (isCurrentPosCard) {
                         cardService.unblockPinWithPuk(adminPuk, resetPin);
                     } else {
                         SmartCardService.unlockCardFileOnDisk(cardFile, adminPuk, resetPin);
