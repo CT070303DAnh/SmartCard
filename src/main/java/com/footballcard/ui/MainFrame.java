@@ -844,14 +844,12 @@ public class MainFrame extends JFrame {
     // =========================================================================
 
     private JPanel buildTabBookings() {
-        JPanel root = new JPanel(new MigLayout("fill, insets 14, gapy 14", "[grow, fill]", "[][grow, fill][]"));
+        JPanel root = new JPanel(new MigLayout("fill, insets 14, gapy 10", "[grow, fill]", "[grow, fill][][]"));
         root.setBackground(UiTheme.BG_CANVAS);
 
-        JButton btnLoadBookings = UiTheme.secondaryButton("Tải lịch đặt sân", UiTheme.IconType.REFRESH);
-        btnLoadBookings.addActionListener(e -> onLoadBookingsFromFirebase());
-        JButton btnPaySelectedBooking = UiTheme.primaryButton(
-                "Thanh toán & Check-in sân", UiTheme.IconType.CARD);
-        btnPaySelectedBooking.addActionListener(e -> onPaySelectedBooking());
+        // Khối 1: Đơn đặt sân trước từ ứng dụng (gắn liền bảng + 2 nút thao tác bên trong cùng 1 thẻ)
+        JPanel bookingsBody = new JPanel(new MigLayout("fill, insets 0, gapy 10", "[grow, fill]", "[grow, fill][]"));
+        bookingsBody.setOpaque(false);
 
         bookingTableModel = new DefaultTableModel(
                 new String[] { "Mã đơn", "Sân bóng", "Ngày", "Khung giờ", "Tổng tiền (VND)", "Trạng thái" }, 0) {
@@ -862,33 +860,73 @@ public class MainFrame extends JFrame {
         };
         tblBookings = new JTable(bookingTableModel);
         UiTheme.styleTable(tblBookings);
+        tblBookings.getColumnModel().getColumn(0).setPreferredWidth(115);
+        tblBookings.getColumnModel().getColumn(1).setPreferredWidth(125);
+        tblBookings.getColumnModel().getColumn(2).setPreferredWidth(92);
+        tblBookings.getColumnModel().getColumn(3).setPreferredWidth(100);
+        tblBookings.getColumnModel().getColumn(4).setPreferredWidth(110);
+        tblBookings.getColumnModel().getColumn(5).setPreferredWidth(185);
         JScrollPane scroll = UiTheme.cleanScrollPane(tblBookings);
 
-        UiTheme.RoundedPanel bookingsCard = UiTheme.createSectionCard(
-                "Đơn đặt sân chờ thanh toán",
-                "Chọn đơn đặt sân của khách rồi bấm Thanh toán & Check-in",
-                UiTheme.IconType.CALENDAR, scroll);
+        JButton btnLoadBookings = UiTheme.secondaryButton("Tải lịch đặt sân", UiTheme.IconType.REFRESH);
+        btnLoadBookings.addActionListener(e -> onLoadBookingsFromFirebase());
+        JButton btnPaySelectedBooking = UiTheme.primaryButton(
+                "Thanh toán & Check-in đơn đã chọn", UiTheme.IconType.CARD);
+        btnPaySelectedBooking.addActionListener(e -> onPaySelectedBooking());
 
-        // Thanh toán nhanh tại quầy
-        JPanel manualBody = new JPanel(new MigLayout("insets 0, gap 10", "[][190!][]", "[]"));
+        bookingsBody.add(scroll, "grow, wrap");
+        bookingsBody.add(btnLoadBookings, "split 2, alignx left, gapright 10, h 36!");
+        bookingsBody.add(btnPaySelectedBooking, "h 36!");
+
+        UiTheme.RoundedPanel bookingsCard = UiTheme.createSectionCard(
+                "1. Đơn đặt sân trước từ ứng dụng",
+                "Chọn 1 đơn của khách trong bảng rồi bấm Thanh toán & Check-in (trừ đúng tổng tiền của đơn đó)",
+                UiTheme.IconType.CALENDAR, bookingsBody);
+
+        // Đường phân tách trực quan giữa 2 luồng nghiệp vụ
+        JPanel dividerRow = new JPanel(new MigLayout("fillx, insets 2 4 2 4, gap 10", "[grow, fill][][grow, fill]", "[]"));
+        dividerRow.setOpaque(false);
+        JLabel lblDivider = new JLabel("HOẶC — Dành riêng cho khách vãng lai không đặt trước qua ứng dụng");
+        lblDivider.setFont(UiTheme.uiFont(Font.BOLD, 11));
+        lblDivider.setForeground(UiTheme.TEXT_MUTED);
+        dividerRow.add(new JSeparator(), "growx");
+        dividerRow.add(lblDivider);
+        dividerRow.add(new JSeparator(), "growx");
+
+        // Khối 2: Thu tiền sân vãng lai trực tiếp tại quầy (ô trống, không gán sẵn số tiền)
+        JPanel manualBody = new JPanel(new MigLayout("insets 0, gap 10", "[][240!, fill][]", "[]"));
         manualBody.setOpaque(false);
-        txtManualBookingAmount = UiTheme.textField("350000", "Số tiền sân (VND)");
-        JButton btnPayManual = UiTheme.infoButton("Thanh toán tiền sân", UiTheme.IconType.WALLET);
+        txtManualBookingAmount = UiTheme.textField("", "Nhập số tiền sân (VND)...");
+        JButton btnPayManual = UiTheme.infoButton("Thu tiền sân vãng lai", UiTheme.IconType.WALLET);
         btnPayManual.addActionListener(e -> onPayManualPitch());
         manualBody.add(UiTheme.formLabel("Tiền sân (VND):"));
-        manualBody.add(txtManualBookingAmount, "growx, h 34!");
+        manualBody.add(txtManualBookingAmount, "h 34!");
         manualBody.add(btnPayManual, "h 34!");
 
         UiTheme.RoundedPanel manualCard = UiTheme.createSectionCard(
-                "Thanh toán tiền sân nhanh tại quầy",
-                "Dành cho khách đặt sân trực tiếp tại quầy lễ tân",
+                "2. Thu tiền sân trực tiếp tại quầy (Khách vãng lai)",
+                "Chỉ dùng khi khách KHÔNG có đơn đặt trước ở bảng trên — tự nhập số tiền cần thu",
                 UiTheme.IconType.WALLET, manualBody);
 
-        root.add(btnLoadBookings, "split 2, gapright 8, h 36!");
-        root.add(btnPaySelectedBooking, "h 36!, wrap");
         root.add(bookingsCard, "grow, wrap");
+        root.add(dividerRow, "growx, wrap");
         root.add(manualCard, "growx");
         return root;
+    }
+
+    private static String formatBookingStatus(String bookingStatus, String paymentStatus) {
+        String bs;
+        if ("approved".equalsIgnoreCase(bookingStatus)) {
+            bs = "Đã duyệt";
+        } else if ("pending".equalsIgnoreCase(bookingStatus)) {
+            bs = "Chờ duyệt";
+        } else {
+            bs = safeFieldValue(bookingStatus, "---");
+        }
+        String ps = "unpaid".equalsIgnoreCase(paymentStatus)
+                ? "Chờ thanh toán"
+                : ("paid".equalsIgnoreCase(paymentStatus) ? "Đã thanh toán" : safeFieldValue(paymentStatus, "---"));
+        return bs + " • " + ps;
     }
 
     // =========================================================================
@@ -1839,7 +1877,7 @@ public class MainFrame extends JFrame {
                         b.bookingId, b.pitchName, b.bookingDate,
                         b.startTime + " - " + b.endTime,
                         vndFormat.format(b.totalAmount),
-                        b.bookingStatus + " / " + b.paymentStatus
+                        formatBookingStatus(b.bookingStatus, b.paymentStatus)
                 });
             }
         } catch (Exception ignored) {
@@ -2148,7 +2186,7 @@ public class MainFrame extends JFrame {
                         b.bookingId, b.pitchName, b.bookingDate,
                         b.startTime + " - " + b.endTime,
                         vndFormat.format(b.totalAmount),
-                        b.bookingStatus + " / " + b.paymentStatus
+                        formatBookingStatus(b.bookingStatus, b.paymentStatus)
                 });
             }
             if (loadedBookings.isEmpty()) {
@@ -2196,8 +2234,14 @@ public class MainFrame extends JFrame {
     }
 
     private void onPayManualPitch() {
+        String raw = txtManualBookingAmount.getText().trim();
+        if (raw.isEmpty()) {
+            showError("Vui lòng nhập số tiền sân vãng lai cần thu!\n(Nếu khách đã đặt trước trên ứng dụng, hãy chọn đơn ở mục 1 phía trên.)");
+            txtManualBookingAmount.requestFocusInWindow();
+            return;
+        }
         try {
-            int amount = Integer.parseInt(txtManualBookingAmount.getText().trim());
+            int amount = Integer.parseInt(raw);
             if (amount <= 0) {
                 showError("Số tiền thanh toán phải lớn hơn 0!");
                 return;
@@ -2205,25 +2249,30 @@ public class MainFrame extends JFrame {
             if (!ensureCardNotReportedLostOnCloud()) {
                 return;
             }
+            String extraWarning = loadedBookings.isEmpty()
+                    ? ""
+                    : ("\n\nLưu ý: Khách đang có " + loadedBookings.size()
+                            + " đơn đặt trước ở bảng trên — thao tác này thu tiền vãng lai, KHÔNG gạch nợ đơn đặt trước.");
             int confirm = JOptionPane.showConfirmDialog(this,
-                    String.format("Xác nhận THANH TOÁN TIỀN SÂN tại quầy?\n- Số tiền: %s VND",
-                            vndFormat.format(amount)),
-                    "Xác nhận thanh toán tiền sân", JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE);
+                    String.format("Xác nhận THU TIỀN SÂN VÃNG LAI tại quầy?\n- Số tiền: %s VND%s",
+                            vndFormat.format(amount), extraWarning),
+                    "Xác nhận thu tiền sân vãng lai", JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE);
             if (confirm != JOptionPane.YES_OPTION) return;
 
             CardModels.PayResult res = cardService.pay(amount, CardConstants.TX_PAY_BOOKING, "LOCAL-BOOKING");
+            txtManualBookingAmount.setText("");
             syncCardStateToFirebase(false);
             firebaseService.recordCardTransaction(
                     currentMember.firebaseUid, currentMember.cardId,
                     "pay_booking", amount, res.earnedPoints,
-                    "Thanh toán tiền sân trực tiếp tại quầy", "", res.rsaSignatureBase64);
+                    "Thanh toán tiền sân vãng lai trực tiếp tại quầy", "", res.rsaSignatureBase64);
             refreshCardSummary();
             syncAdminRowFromCurrentCard();
             JOptionPane.showMessageDialog(this, String.format(
-                    "Thanh toán tiền sân thành công!\nSố tiền: %s VND\nĐiểm cộng thêm: +%d điểm\nSố dư mới: %s VND",
+                    "Thu tiền sân vãng lai thành công!\nSố tiền: %s VND\nĐiểm cộng thêm: +%d điểm\nSố dư mới: %s VND",
                     vndFormat.format(amount), res.earnedPoints, vndFormat.format(res.newBalance)));
         } catch (NumberFormatException nfe) {
-            showError("Số tiền không hợp lệ!");
+            showError("Số tiền không hợp lệ! Vui lòng chỉ nhập số nguyên (VD: 200000).");
         } catch (Exception ex) {
             showError(ex.getMessage());
         }
