@@ -65,6 +65,12 @@ public final class CardModels {
         public boolean locked;
         public int pinTriesRemaining;
         public int pukTriesRemaining;
+        public boolean mustChangePin;
+        public boolean mustChangePuk;
+
+        public boolean requiresFirstLoginChange() {
+            return mustChangePin || mustChangePuk;
+        }
 
         public String getTierName() {
             switch (tierCode) {

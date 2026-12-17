@@ -44,6 +44,7 @@ public class FootballMemberApplet extends Applet {
     private final byte[] pukValue;
     private byte pukLen;
     private boolean cardLocked;
+    private byte firstLoginFlags;
 
     // Card ID cong khai (de POS tra cuu booking & trang thai the tren Firebase)
     private final byte[] cardId;
@@ -95,6 +96,7 @@ public class FootballMemberApplet extends Applet {
         puk.update(pukValue, (short) 0, pukLen);
 
         cardLocked = false;
+        firstLoginFlags = (byte) (CardConstants.FLAG_MUST_CHANGE_PIN | CardConstants.FLAG_MUST_CHANGE_PUK);
 
         // 2. Khoi tao Card ID
         cardId = new byte[MAX_CARD_ID_LEN];
@@ -276,6 +278,7 @@ public class FootballMemberApplet extends Applet {
         Util.arrayCopyNonAtomic(buf, ISO7816.OFFSET_CDATA, pinValue, (short) 0, len);
         pinLen = (byte) len;
         pin.resetAndUnblock();
+        firstLoginFlags = (byte) (firstLoginFlags & ~CardConstants.FLAG_MUST_CHANGE_PIN);
     }
 
     /**
@@ -312,6 +315,7 @@ public class FootballMemberApplet extends Applet {
         pinLen = newPinLen;
         pin.resetAndUnblock();
         cardLocked = false;
+        firstLoginFlags = (byte) (CardConstants.FLAG_MUST_CHANGE_PIN | CardConstants.FLAG_MUST_CHANGE_PUK);
     }
 
     /**
@@ -347,6 +351,7 @@ public class FootballMemberApplet extends Applet {
         Util.arrayCopyNonAtomic(buf, offset, pukValue, (short) 0, newPukLen);
         pukLen = newPukLen;
         puk.resetAndUnblock();
+        firstLoginFlags = (byte) (firstLoginFlags & ~CardConstants.FLAG_MUST_CHANGE_PUK);
     }
 
     private void lockCard() {
@@ -596,7 +601,7 @@ public class FootballMemberApplet extends Applet {
     }
 
     /**
-     * Response (16 bytes):
+     * Response (17 bytes):
      * [0..3]  balance (int)
      * [4..7]  loyaltyPoints (int)
      * [8..11] totalSpent (int)
@@ -604,6 +609,7 @@ public class FootballMemberApplet extends Applet {
      * [13]    cardLocked (0 or 1)
      * [14]    pinTriesRemaining
      * [15]    pukTriesRemaining
+     * [16]    firstLoginFlags (bit 0 = mustChangePin, bit 1 = mustChangePuk)
      */
     private void getSummary(APDU apdu) {
         byte[] buf = apdu.getBuffer();
@@ -614,7 +620,8 @@ public class FootballMemberApplet extends Applet {
         buf[13] = (byte) (cardLocked ? 1 : 0);
         buf[14] = pin.getTriesRemaining();
         buf[15] = puk.getTriesRemaining();
-        apdu.setOutgoingAndSend((short) 0, (short) 16);
+        buf[16] = firstLoginFlags;
+        apdu.setOutgoingAndSend((short) 0, (short) 17);
     }
 
     private void getTxHistory(APDU apdu) {
@@ -698,10 +705,11 @@ public class FootballMemberApplet extends Applet {
     private static final byte SNAPSHOT_MAGIC_2 = (byte) 'C';
     private static final byte SNAPSHOT_VER_1   = (byte) '1';
     private static final byte SNAPSHOT_VER_2   = (byte) '2';
+    private static final byte SNAPSHOT_VER_3   = (byte) '3';
 
     /**
      * Xuat toan bo trang thai EEPROM cua the ao (PIN, PUK, cardId, AES key/IV/ciphertext,
-     * so du, diem, tong chi tieu, lich su 5 giao dich, cap khoa RSA-1024, anh dai dien ma hoa) ra mang byte.
+     * so du, diem, tong chi tieu, lich su 5 giao dich, cap khoa RSA-1024, anh dai dien ma hoa, co kich hoat) ra mang byte.
      * Ham nay khong the goi qua APDU, chi dung boi tang luu tru jCardSim.
      */
     public byte[] exportEepromSnapshot() {
@@ -716,7 +724,7 @@ public class FootballMemberApplet extends Applet {
         short rsaPrivExpLen = rsaPrivateKey.getExponent(rsaPrivExp, (short) 0);
 
         short totalLen = (short) (
-                4                           // magic (FBC2)
+                4                           // magic (FBC3)
                 + 1 + pinLen + 1            // pinLen + pinValue + pinTries
                 + 1 + pukLen + 1            // pukLen + pukValue + pukTries
                 + 1                         // cardLocked
@@ -730,6 +738,7 @@ public class FootballMemberApplet extends Applet {
                 + 2 + rsaPubExpLen
                 + 2 + rsaPrivExpLen
                 + 2 + 2 + encryptedAvatarLen // plainAvatarLen + encryptedAvatarLen + encryptedAvatar
+                + 1                         // firstLoginFlags (FBC3)
         );
 
         byte[] out = new byte[totalLen];
@@ -738,7 +747,7 @@ public class FootballMemberApplet extends Applet {
         out[pos++] = SNAPSHOT_MAGIC_0;
         out[pos++] = SNAPSHOT_MAGIC_1;
         out[pos++] = SNAPSHOT_MAGIC_2;
-        out[pos++] = SNAPSHOT_VER_2;
+        out[pos++] = SNAPSHOT_VER_3;
 
         out[pos++] = pinLen;
         Util.arrayCopyNonAtomic(pinValue, (short) 0, out, pos, pinLen);
@@ -803,7 +812,11 @@ public class FootballMemberApplet extends Applet {
         pos += 2;
         if (encryptedAvatarLen > 0) {
             Util.arrayCopyNonAtomic(encryptedAvatar, (short) 0, out, pos, encryptedAvatarLen);
+            pos += encryptedAvatarLen;
         }
+
+        // 10. Co bat buoc doi PIN/PUK lan dau (FBC3)
+        out[pos++] = firstLoginFlags;
 
         // Xoa key tam trong RAM
         Util.arrayFillNonAtomic(aesRaw, (short) 0, AES_BLOCK_SIZE, (byte) 0);
@@ -812,7 +825,7 @@ public class FootballMemberApplet extends Applet {
     }
 
     /**
-     * Khoi phuc toan bo trang thai EEPROM tu mang byte da luu (ho tro ca FBC1 cu va FBC2 co anh).
+     * Khoi phuc toan bo trang thai EEPROM tu mang byte da luu (ho tro FBC1, FBC2 va FBC3).
      * Luon reset phien xac thuc PIN (yeu cau nhap PIN khi su dung).
      */
     public void importEepromSnapshot(byte[] data) {
@@ -820,7 +833,7 @@ public class FootballMemberApplet extends Applet {
                 || data[0] != SNAPSHOT_MAGIC_0
                 || data[1] != SNAPSHOT_MAGIC_1
                 || data[2] != SNAPSHOT_MAGIC_2
-                || (data[3] != SNAPSHOT_VER_1 && data[3] != SNAPSHOT_VER_2)) {
+                || (data[3] != SNAPSHOT_VER_1 && data[3] != SNAPSHOT_VER_2 && data[3] != SNAPSHOT_VER_3)) {
             ISOException.throwIt(ISO7816.SW_DATA_INVALID);
         }
         byte version = data[3];
@@ -930,12 +943,12 @@ public class FootballMemberApplet extends Applet {
         rsaPrivateKey.setExponent(data, pos, rsaPrivExpLen);
         pos += rsaPrivExpLen;
 
-        // 9. Anh dai dien da ma hoa (chi co o phien ban FBC2)
+        // 9. Anh dai dien da ma hoa (co o FBC2 va FBC3)
         Util.arrayFillNonAtomic(encryptedAvatar, (short) 0, (short) encryptedAvatar.length, (byte) 0);
         encryptedAvatarLen = 0;
         plainAvatarLen = 0;
         stagingAvatarLen = 0;
-        if (version == SNAPSHOT_VER_2 && (short) (pos + 4) <= data.length) {
+        if ((version == SNAPSHOT_VER_2 || version == SNAPSHOT_VER_3) && (short) (pos + 4) <= data.length) {
             plainAvatarLen = Util.getShort(data, pos);
             pos += 2;
             short savedAvEncLen = Util.getShort(data, pos);
@@ -947,8 +960,30 @@ public class FootballMemberApplet extends Applet {
             if (savedAvEncLen > 0) {
                 Util.arrayCopyNonAtomic(data, pos, encryptedAvatar, (short) 0, savedAvEncLen);
                 encryptedAvatarLen = savedAvEncLen;
+                pos += savedAvEncLen;
             }
         }
+
+        // 10. Co bat buoc doi PIN/PUK lan dau (FBC3; cac the cu FBC1/FBC2 mac dinh = 0)
+        if (version == SNAPSHOT_VER_3 && pos < data.length) {
+            firstLoginFlags = data[pos++];
+        } else {
+            firstLoginFlags = 0;
+        }
+    }
+
+    /**
+     * Dat co bat buoc doi PIN/PUK lan dau (dung boi tang cap the Admin jCardSim).
+     */
+    public void setFirstLoginFlags(byte flags) {
+        this.firstLoginFlags = flags;
+    }
+
+    /**
+     * Huy trang thai da xac thuc PIN hien tai (khi nguoi dung huy doi PIN/PUK lan dau).
+     */
+    public void resetPinValidation() {
+        pin.reset();
     }
 
     /**

@@ -67,7 +67,11 @@ public final class CardConstants {
     public static final byte PUK_MAX_SIZE  = 8;
 
     public static final byte[] DEFAULT_PIN = new byte[] { '1', '2', '3', '4', '5', '6' };
-    public static final byte[] DEFAULT_PUK = new byte[] { '8', '8', '8', '8', '8', '8', '8', '8' };
+    public static final byte[] DEFAULT_PUK = new byte[] { '8', '8', '8', '8', '8', '8' };
+
+    // ===== CO BAT BUOC DOI PIN / PUK O LAN DANG NHAP DAU TIEN =====
+    public static final byte FLAG_MUST_CHANGE_PIN = 0x01;
+    public static final byte FLAG_MUST_CHANGE_PUK = 0x02;
 
     // ===== CUSTOM STATUS WORDS =====
     public static final short SW_PIN_VERIFICATION_REQUIRED = (short) 0x6982;

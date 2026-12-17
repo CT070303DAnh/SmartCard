@@ -41,8 +41,8 @@ public class FootballMemberAppletTest {
         assertTrue(s1.locked);
         assertEquals(0, s1.pinTriesRemaining);
 
-        // Mo khoa bang PUK mac dinh va dat PIN moi 654321
-        card.unblockPinWithPuk("88888888", "654321");
+        // Mo khoa bang PUK mac dinh 888888 va dat PIN moi 654321
+        card.unblockPinWithPuk("888888", "654321");
         card.verifyPin("654321");
         assertTrue(card.isPinVerifiedSession());
         assertFalse(card.getSummary().locked);
@@ -83,13 +83,13 @@ public class FootballMemberAppletTest {
         assertEquals(CardConstants.PUK_TRY_LIMIT - 1, card.getSummary().pukTriesRemaining);
 
         // Doi PUK thanh cong -> reset so lan thu PUK ve 5
-        card.changePuk("88888888", "99999999");
+        card.changePuk("888888", "99999999");
         assertEquals(CardConstants.PUK_TRY_LIMIT, card.getSummary().pukTriesRemaining);
 
         // Khoa the, thu mo khoa bang PUK cu -> that bai
         card.lockCardEmergency();
         assertTrue(card.getSummary().locked);
-        assertThrows(SmartCardService.CardException.class, () -> card.unblockPinWithPuk("88888888", "246810"));
+        assertThrows(SmartCardService.CardException.class, () -> card.unblockPinWithPuk("888888", "246810"));
 
         // Mo khoa bang PUK moi -> thanh cong va xac thuc duoc PIN moi
         card.unblockPinWithPuk("99999999", "246810");
@@ -189,7 +189,7 @@ public class FootballMemberAppletTest {
             assertTrue(session1.insertOrReinsertCard()); // tao the moi
 
             session1.changePin("123456", "654321");
-            session1.changePuk("88888888", "99998888");
+            session1.changePuk("888888", "99998888");
             session1.savePersonalInfo(new CardModels.MemberInfo(
                     "FC-2026-9999", "uid_persist", "Tran Van B", "0988777666", "01/01/2000", "FC Ha Noi"
             ));
@@ -226,7 +226,7 @@ public class FootballMemberAppletTest {
 
             // PUK moi van hoat dong sau khi khoi dong lai
             session2.lockCardEmergency();
-            assertThrows(SmartCardService.CardException.class, () -> session2.unblockPinWithPuk("88888888", "112233"));
+            assertThrows(SmartCardService.CardException.class, () -> session2.unblockPinWithPuk("888888", "112233"));
             session2.unblockPinWithPuk("99998888", "112233");
             session2.verifyPin("112233");
             assertTrue(session2.isPinVerifiedSession());
@@ -264,8 +264,8 @@ public class FootballMemberAppletTest {
             assertTrue(SmartCardService.lockCardFileOnDisk(f2));
             assertTrue(SmartCardService.readSummaryFromDisk(f2).locked);
 
-            // 3. Admin mo khoa the #2 bang PUK mac dinh va dat PIN moi 222222
-            assertTrue(SmartCardService.unlockCardFileOnDisk(f2, "88888888", "222222"));
+            // 3. Admin mo khoa the #2 bang PUK mac dinh 888888 va dat PIN moi 222222
+            assertTrue(SmartCardService.unlockCardFileOnDisk(f2, "888888", "222222"));
             assertFalse(SmartCardService.readSummaryFromDisk(f2).locked);
 
             // 4. Nap the #2 va the #3 vao dau doc POS bang switchCardFile
@@ -434,6 +434,81 @@ public class FootballMemberAppletTest {
             assertArrayEquals(avatarBytes, pos.readAvatar());
             assertEquals(750_000, pos.getSummary().balance);
             assertEquals(issued.rsaPublicKeyBase64, pos.getCardRsaPublicKeyBase64());
+        } finally {
+            try (var s = Files.list(tempDir)) {
+                for (Path p : s.toList()) Files.deleteIfExists(p);
+            }
+            Files.deleteIfExists(tempDir);
+        }
+    }
+
+    @Test
+    void testNewCardDefaultPinPukAndFirstLoginMandatoryChange() throws Exception {
+        Path tempDir = Files.createTempDirectory("footballcard-first-login-");
+        try {
+            // 1. Cap the moi voi PIN mac dinh 123456 & PUK mac dinh 888888
+            Path cardPath = SmartCardService.getCardFilePath(tempDir, "FC-2026-0100");
+            CardModels.MemberInfo info = new CardModels.MemberInfo(
+                    "FC-2026-0100", "uid_100", "Nguyen Van Moi", "0912345678", "15/08/2001", "FC Tan Binh");
+            SmartCardService.IssuedCardResult issued = SmartCardService.issueCardForUser(info, "123456", 200_000, cardPath);
+            assertTrue(issued.summary.mustChangePin);
+            assertTrue(issued.summary.mustChangePuk);
+            assertTrue(issued.summary.requiresFirstLoginChange());
+
+            // 2. Dang nhap lan dau tren dau doc POS: co bat buoc doi PIN & PUK van duoc giu tu EEPROM (FBC3)
+            SmartCardService pos = new SmartCardService();
+            pos.switchCardFile(cardPath);
+            pos.verifyPin("123456");
+            CardModels.CardSummary sFirst = pos.getSummary();
+            assertTrue(sFirst.mustChangePin);
+            assertTrue(sFirst.mustChangePuk);
+            assertTrue(sFirst.requiresFirstLoginChange());
+
+            // Neu nguoi dung bam Huy -> resetPinSession khoa ngay quyen doc thong tin tren chip
+            pos.resetPinSession();
+            assertFalse(pos.isPinVerifiedSession());
+            assertThrows(SmartCardService.CardException.class, pos::readPersonalInfo);
+
+            // Dang nhap lai bang PIN mac dinh 123456
+            pos.verifyPin("123456");
+
+            // Khong cho giu nguyen PIN cu, PUK cu hoac dat PUK trung PIN moi
+            assertThrows(SmartCardService.CardException.class,
+                    () -> pos.completeFirstLoginChange("123456", "123456", "888888", "975310"));
+            assertThrows(SmartCardService.CardException.class,
+                    () -> pos.completeFirstLoginChange("123456", "246810", "888888", "888888"));
+            assertThrows(SmartCardService.CardException.class,
+                    () -> pos.completeFirstLoginChange("123456", "246810", "888888", "246810"));
+
+            // Nhap sai PUK mac dinh -> bao loi nhung KHONG doi som PIN (PIN van la 123456)
+            assertThrows(SmartCardService.CardException.class,
+                    () -> pos.completeFirstLoginChange("123456", "246810", "000000", "975310"));
+            assertTrue(pos.getSummary().mustChangePin);
+            assertTrue(pos.getSummary().mustChangePuk);
+
+            // 3. Hoan tat doi ca PIN (246810) & PUK (975310) lan dau
+            pos.completeFirstLoginChange("123456", "246810", "888888", "975310");
+            CardModels.CardSummary sDone = pos.getSummary();
+            assertFalse(sDone.mustChangePin);
+            assertFalse(sDone.mustChangePuk);
+            assertFalse(sDone.requiresFirstLoginChange());
+            assertTrue(pos.isPinVerifiedSession());
+            pos.ejectCard();
+
+            // 4. Lan dang nhap thu 2 (sau khi khoi dong lai) -> KHONG bat doi nua, PIN/PUK cu bi tu choi
+            SmartCardService pos2 = new SmartCardService();
+            pos2.switchCardFile(cardPath);
+            assertThrows(SmartCardService.CardException.class, () -> pos2.verifyPin("123456"));
+            pos2.verifyPin("246810");
+            assertFalse(pos2.getSummary().requiresFirstLoginChange());
+            assertEquals("Nguyen Van Moi", pos2.readPersonalInfo().fullName);
+
+            // Khoa the & kiem tra PUK cu 888888 that bai, PUK moi 975310 thanh cong
+            pos2.lockCardEmergency();
+            assertThrows(SmartCardService.CardException.class, () -> pos2.unblockPinWithPuk("888888", "135790"));
+            pos2.unblockPinWithPuk("975310", "135790");
+            pos2.verifyPin("135790");
+            assertTrue(pos2.isPinVerifiedSession());
         } finally {
             try (var s = Files.list(tempDir)) {
                 for (Path p : s.toList()) Files.deleteIfExists(p);

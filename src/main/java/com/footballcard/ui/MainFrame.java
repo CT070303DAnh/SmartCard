@@ -927,7 +927,7 @@ public class MainFrame extends JFrame {
         // Card 2: Đổi mã PUK
         JPanel changePukBody = new JPanel(new MigLayout("wrap 2, fillx, insets 4 0 0 0, gap 10 10", "[right, 130!][grow, fill]"));
         changePukBody.setOpaque(false);
-        txtOldPuk = UiTheme.passwordField("", "Nhập PUK hiện tại");
+        txtOldPuk = UiTheme.passwordField("", "Nhập PUK hiện tại (mặc định: 888888)");
         txtNewPuk = UiTheme.passwordField("", "4-8 ký tự");
         txtConfirmNewPuk = UiTheme.passwordField("", "Nhập lại PUK mới");
         JButton btnChangePuk = UiTheme.warningButton("Cập nhật mã PUK", UiTheme.IconType.SHIELD);
@@ -942,10 +942,9 @@ public class MainFrame extends JFrame {
         changePukBody.add(btnChangePuk, "span 2, growx, h 36!, gaptop 6");
 
         changePukCard = UiTheme.createSectionCard(
-                "Đổi mã PUK quản trị",
-                "Chỉ hiển thị ở Chế độ Quản trị Admin",
+                "Đổi mã PUK",
+                "Đổi mã PUK cá nhân dùng để mở khóa thẻ khi quên PIN (mặc định thẻ mới: 888888)",
                 UiTheme.IconType.SHIELD, changePukBody);
-        changePukCard.setVisible(false);
 
         // Card 3: Mở khóa thẻ & Khóa khẩn cấp (nằm ngang rộng thoáng bên dưới)
         JPanel pukBody = new JPanel(new MigLayout("fillx, insets 4 0 0 0, gap 12 12",
@@ -1123,6 +1122,7 @@ public class MainFrame extends JFrame {
         spnBatchStartNum = new JSpinner(new SpinnerNumberModel(1, 1, 9999, 1));
         spnBatchStartNum.setFont(UiTheme.uiFont(Font.PLAIN, 12));
         txtBatchInitPin = UiTheme.passwordField("123456", "PIN mặc định");
+        txtBatchInitPin.setToolTipText("Mặc định khi cấp thẻ: PIN 123456 | PUK 888888 (bắt buộc đổi PIN & PUK ở lần đăng nhập đầu)");
         txtBatchInitBalance = UiTheme.textField("0", "VND");
 
         btnBatchIssue = UiTheme.primaryButton("Cấp thẻ hàng loạt", UiTheme.IconType.CARD);
@@ -1272,8 +1272,12 @@ public class MainFrame extends JFrame {
             refreshCardSummary();
             refreshPublicCardId();
             JOptionPane.showMessageDialog(this,
-                    "Đã khởi tạo thẻ thành viên mới!\nMã PIN mặc định: 123456\nMã PUK mặc định: 88888888",
+                    "Đã khởi tạo thẻ thành viên mới!\n"
+                            + "- Mã PIN mặc định: 123456\n"
+                            + "- Mã PUK mặc định: 888888\n"
+                            + "Lưu ý: Lần đăng nhập đầu tiên sẽ bắt buộc đổi mã PIN và mã PUK mới.",
                     "Quẹt thẻ thành công", JOptionPane.INFORMATION_MESSAGE);
+            onQuickVerifyPin("Xác thực PIN lần đầu — PIN mặc định: 123456");
             return;
         }
 
@@ -1441,14 +1445,39 @@ public class MainFrame extends JFrame {
     private void doVerifyPin(String pin) {
         try {
             cardService.verifyPin(pin);
+
+            // Đọc ngầm UID để kiểm tra trạng thái báo mất / khóa trên Cloud trước khi cho kích hoạt
+            try {
+                CardModels.MemberInfo preInfo = cardService.readPersonalInfo();
+                if (preInfo != null) {
+                    currentMember = preInfo;
+                }
+            } catch (Exception ignored) {
+            }
+            if (!ensureCardNotReportedLostOnCloud()) {
+                return;
+            }
+
+            // Nếu thẻ mới cấp chưa đổi PIN / PUK lần đầu -> BẮT BUỘC đổi trước khi mở khóa giao diện
+            CardModels.CardSummary sumCheck = cardService.getSummary();
+            if (sumCheck.requiresFirstLoginChange()) {
+                boolean activated = promptMandatoryFirstLoginChange(pin, sumCheck);
+                if (!activated) {
+                    cardService.resetPinSession();
+                    currentMember = new CardModels.MemberInfo();
+                    txtPinVerify.setText("");
+                    updateCardAndPinBadges();
+                    refreshCardSummary();
+                    showError("Bạn bắt buộc phải đổi mã PIN và mã PUK ở lần đăng nhập đầu tiên!\n"
+                            + "Phiên đăng nhập đã bị hủy — vui lòng nhập PIN và hoàn tất đổi mã để sử dụng thẻ.");
+                    return;
+                }
+            }
+
             memberTableLoaded = false;
             updateCardAndPinBadges();
             refreshPublicCardId();
             tryLoadPersonalInfoSilently();
-            // Kiểm tra ngay xem thẻ có bị báo mất / khóa trên hệ thống không
-            if (!ensureCardNotReportedLostOnCloud()) {
-                return;
-            }
             refreshCardSummary();
             updateViewTableStatus();
             showMemberCardState(MEMBER_STATE_VIEW);
@@ -1459,6 +1488,152 @@ public class MainFrame extends JFrame {
             refreshCardSummary();
             showError(ex.getMessage());
         }
+    }
+
+    private boolean promptMandatoryFirstLoginChange(String currentPin, CardModels.CardSummary summary) {
+        boolean[] activated = new boolean[] { false };
+        JDialog dlg = createFirstLoginPinPukDialog(currentPin, summary, activated);
+        dlg.setVisible(true);
+        return activated[0];
+    }
+
+    private JDialog createFirstLoginPinPukDialog(
+            String currentPin, CardModels.CardSummary summary, boolean[] activatedOut) {
+        boolean needPin = summary == null || summary.mustChangePin;
+        boolean needPuk = summary == null || summary.mustChangePuk;
+
+        JDialog dlg = new JDialog(this, "Kích hoạt thẻ lần đầu — Bắt buộc đổi PIN & PUK", true);
+        dlg.setDefaultCloseOperation(JDialog.DISPOSE_ON_CLOSE);
+        int dlgHeight = (needPin && needPuk) ? 600 : 440;
+        dlg.setSize(560, dlgHeight);
+        dlg.setMinimumSize(new Dimension(520, dlgHeight - 15));
+        dlg.setLocationRelativeTo(this);
+        dlg.getContentPane().setBackground(UiTheme.BG_CANVAS);
+
+        JPanel root = new JPanel(new MigLayout("fill, insets 14, gapy 12", "[grow, fill]", "[][grow, fill]"));
+        root.setBackground(UiTheme.BG_CANVAS);
+
+        // Banner cảnh báo bảo mật lần đầu đăng nhập
+        UiTheme.RoundedPanel banner = new UiTheme.RoundedPanel(
+                new MigLayout("fillx, insets 12 14 12 14, gap 10 3", "[28!][grow, fill]", "[][][]"),
+                10, UiTheme.AMBER_BG, UiTheme.AMBER);
+        JLabel bannerIcon = new JLabel(new UiTheme.VectorIcon(UiTheme.IconType.SHIELD, 24, UiTheme.AMBER));
+        JLabel bannerTitle = new JLabel("Đăng nhập lần đầu — Bắt buộc đổi mã PIN & PUK");
+        bannerTitle.setFont(UiTheme.uiFont(Font.BOLD, 13));
+        bannerTitle.setForeground(UiTheme.AMBER_TEXT);
+        JLabel bannerSub1 = new JLabel("Thẻ mới cấp sử dụng PIN mặc định (123456) và PUK mặc định (888888).");
+        bannerSub1.setFont(UiTheme.uiFont(Font.PLAIN, 12));
+        bannerSub1.setForeground(UiTheme.TEXT_SECONDARY);
+        JLabel bannerSub2 = new JLabel("Bạn bắt buộc phải đổi sang mã PIN & PUK cá nhân mới trước khi sử dụng thẻ.");
+        bannerSub2.setFont(UiTheme.uiFont(Font.PLAIN, 12));
+        bannerSub2.setForeground(UiTheme.TEXT_SECONDARY);
+        banner.add(bannerIcon, "spany 3, aligny top");
+        banner.add(bannerTitle, "growx, wrap");
+        banner.add(bannerSub1, "growx, wrap");
+        banner.add(bannerSub2, "growx");
+
+        // Form đổi PIN & PUK
+        JPanel formBody = new JPanel(new MigLayout("wrap 2, fillx, insets 4 0 0 0, gap 10 10", "[right, 145!][grow, fill]"));
+        formBody.setOpaque(false);
+
+        JPasswordField pfNewPin = UiTheme.passwordField("", "4-8 ký tự, khác 123456");
+        JPasswordField pfConfirmPin = UiTheme.passwordField("", "Nhập lại mã PIN mới");
+        JPasswordField pfOldPuk = UiTheme.passwordField("", "Nhập PUK hiện tại (mặc định: 888888)");
+        JPasswordField pfNewPuk = UiTheme.passwordField("", "4-8 ký tự, khác 888888 & khác PIN");
+        JPasswordField pfConfirmPuk = UiTheme.passwordField("", "Nhập lại mã PUK mới");
+
+        if (needPin) {
+            JLabel secPin = new JLabel("1. Thiết lập mã PIN mới",
+                    new UiTheme.VectorIcon(UiTheme.IconType.KEY, 14, UiTheme.BRAND_NAVY), SwingConstants.LEFT);
+            secPin.setIconTextGap(6);
+            secPin.setFont(UiTheme.uiFont(Font.BOLD, 12));
+            secPin.setForeground(UiTheme.BRAND_NAVY);
+            formBody.add(secPin, "span 2, growx, gaptop 2");
+            formBody.add(UiTheme.formLabel("Mã PIN mới:"));
+            formBody.add(pfNewPin, "h 34!");
+            formBody.add(UiTheme.formLabel("Xác nhận PIN mới:"));
+            formBody.add(pfConfirmPin, "h 34!");
+        }
+
+        if (needPuk) {
+            JLabel secPuk = new JLabel(needPin ? "2. Thiết lập mã PUK mới" : "Thiết lập mã PUK mới",
+                    new UiTheme.VectorIcon(UiTheme.IconType.SHIELD, 14, UiTheme.BRAND_NAVY), SwingConstants.LEFT);
+            secPuk.setIconTextGap(6);
+            secPuk.setFont(UiTheme.uiFont(Font.BOLD, 12));
+            secPuk.setForeground(UiTheme.BRAND_NAVY);
+            formBody.add(secPuk, "span 2, growx, gaptop 6");
+            formBody.add(UiTheme.formLabel("PUK hiện tại:"));
+            formBody.add(pfOldPuk, "h 34!");
+            formBody.add(UiTheme.formLabel("Mã PUK mới:"));
+            formBody.add(pfNewPuk, "h 34!");
+            formBody.add(UiTheme.formLabel("Xác nhận PUK mới:"));
+            formBody.add(pfConfirmPuk, "h 34!");
+        }
+
+        JLabel lblInlineError = new JLabel(" ");
+        lblInlineError.setFont(UiTheme.uiFont(Font.BOLD, 12));
+        lblInlineError.setForeground(UiTheme.RED);
+        formBody.add(lblInlineError, "span 2, growx, gaptop 4");
+
+        JButton btnConfirm = UiTheme.primaryButton("Xác nhận & Kích hoạt thẻ", UiTheme.IconType.SHIELD);
+        JButton btnCancel = UiTheme.secondaryButton("Hủy (Thoát phiên)", null);
+
+        btnConfirm.addActionListener(e -> {
+            lblInlineError.setText(" ");
+            String newPin = new String(pfNewPin.getPassword());
+            String confirmPin = new String(pfConfirmPin.getPassword());
+            String oldPuk = new String(pfOldPuk.getPassword());
+            String newPuk = new String(pfNewPuk.getPassword());
+            String confirmPuk = new String(pfConfirmPuk.getPassword());
+
+            if (needPin && !newPin.equals(confirmPin)) {
+                lblInlineError.setText("Mã PIN mới và xác nhận PIN không khớp!");
+                pfConfirmPin.requestFocusInWindow();
+                return;
+            }
+            if (needPuk && !newPuk.equals(confirmPuk)) {
+                lblInlineError.setText("Mã PUK mới và xác nhận PUK không khớp!");
+                pfConfirmPuk.requestFocusInWindow();
+                return;
+            }
+            try {
+                cardService.completeFirstLoginChange(currentPin, newPin, oldPuk, newPuk);
+                if (needPin) {
+                    txtPinVerify.setText(newPin);
+                }
+                if (needPuk) {
+                    txtOldPuk.setText(newPuk);
+                }
+                activatedOut[0] = true;
+                dlg.dispose();
+                JOptionPane.showMessageDialog(this,
+                        "Kích hoạt thẻ thành công!\nMã PIN và mã PUK mới đã được lưu an toàn trên chip thẻ.\nHãy ghi nhớ mã PIN và PUK mới cho những lần sử dụng sau.",
+                        "Kích hoạt thẻ thành công", JOptionPane.INFORMATION_MESSAGE);
+            } catch (Exception ex) {
+                lblInlineError.setText(ex.getMessage());
+            }
+        });
+
+        btnCancel.addActionListener(e -> {
+            activatedOut[0] = false;
+            dlg.dispose();
+        });
+
+        formBody.add(btnConfirm, "span 2, split 2, alignx right, gaptop 4, gapright 8, h 38!");
+        formBody.add(btnCancel, "h 38!");
+
+        UiTheme.RoundedPanel formCard = UiTheme.createSectionCard(
+                "Đổi mã bảo mật thẻ thành viên",
+                "Ghi nhớ mã PIN (đăng nhập/giao dịch) và mã PUK (mở khóa khi quên PIN)",
+                UiTheme.IconType.LOCK, formBody);
+
+        root.add(banner, "growx, wrap");
+        root.add(formCard, "grow");
+
+        dlg.setContentPane(root);
+        dlg.getRootPane().setDefaultButton(btnConfirm);
+        SwingUtilities.invokeLater(() -> (needPin ? pfNewPin : pfOldPuk).requestFocusInWindow());
+        return dlg;
     }
 
     /**
@@ -2243,7 +2418,9 @@ public class MainFrame extends JFrame {
         long alreadyHasCard = targets.stream().filter(CardModels.AdminUserCardRow::hasCard).count();
         String confirmMsg = "Cấp thẻ mới cho " + targets.size() + " người dùng?\n"
                 + "- Định dạng mã thẻ: " + prefix + String.format("%04d", startNum) + " ...\n"
-                + "- PIN khởi tạo: " + initPin + " | Số dư ban đầu: " + vndFormat.format(initBalance) + " VND"
+                + "- PIN mặc định: " + initPin + " | PUK mặc định: 888888\n"
+                + "- Số dư ban đầu: " + vndFormat.format(initBalance) + " VND\n"
+                + "- Bảo mật: Chủ thẻ BẮT BUỘC đổi mã PIN & PUK ở lần đăng nhập đầu tiên."
                 + (alreadyHasCard > 0 ? "\n- Lưu ý: " + alreadyHasCard + " người dùng đã có thẻ sẽ được CẤP LẠI thẻ mới (khóa AES/RSA mới)." : "");
         int confirm = JOptionPane.showConfirmDialog(this, confirmMsg, "Xác nhận cấp thẻ hàng loạt",
                 JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE);
@@ -2323,7 +2500,8 @@ public class MainFrame extends JFrame {
 
                 StringBuilder msg = new StringBuilder();
                 msg.append("Đã cấp thành công ").append(successCount).append("/").append(targets.size()).append(" thẻ thành viên!\n");
-                msg.append("Thư mục lưu EEPROM: ").append(ADMIN_CARDS_DIR.toAbsolutePath());
+                msg.append("PIN mặc định: ").append(finalPin).append(" | PUK mặc định: 888888 (bắt buộc đổi PIN & PUK lần đầu đăng nhập)\n");
+                msg.append("Thư mục lưu thẻ: ").append(ADMIN_CARDS_DIR.toAbsolutePath());
                 if (!errors.isEmpty()) {
                     msg.append("\n\nLỗi (").append(errors.size()).append("):\n");
                     for (String err : errors) {
@@ -2350,17 +2528,17 @@ public class MainFrame extends JFrame {
             return;
         }
 
-        String adminPuk = "88888888";
+        String adminPuk = "888888";
         String resetPin = "123456";
         if (!lock) {
-            JPanel dlg = new JPanel(new MigLayout("wrap 2, insets 6, gap 8", "[right][180!, fill]"));
+            JPanel dlg = new JPanel(new MigLayout("wrap 2, insets 6, gap 8", "[right][200!, fill]"));
             dlg.setBackground(Color.WHITE);
-            JPasswordField pfPuk = UiTheme.passwordField("88888888", "Mã PUK Admin");
+            JPasswordField pfPuk = UiTheme.passwordField("888888", "Mã PUK (mặc định: 888888)");
             JPasswordField pfPin = UiTheme.passwordField("123456", "PIN đặt lại (4-8 ký tự)");
-            dlg.add(UiTheme.formLabel("Mã PUK Admin:")); dlg.add(pfPuk, "h 30!");
+            dlg.add(UiTheme.formLabel("Mã PUK của thẻ:")); dlg.add(pfPuk, "h 30!");
             dlg.add(UiTheme.formLabel("PIN đặt lại:")); dlg.add(pfPin, "h 30!");
             int ok = JOptionPane.showConfirmDialog(this, dlg,
-                    "Mở khóa " + withCards.size() + " thẻ bằng PUK Admin",
+                    "Mở khóa " + withCards.size() + " thẻ bằng mã PUK",
                     JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
             if (ok != JOptionPane.OK_OPTION) return;
             adminPuk = new String(pfPuk.getPassword());
@@ -2935,7 +3113,6 @@ public class MainFrame extends JFrame {
             if (adminIdx >= 0) {
                 mainTabs.removeTabAt(adminIdx);
             }
-            if (changePukCard != null) changePukCard.setVisible(false);
             if (txtSearchFirebaseUser != null) txtSearchFirebaseUser.setText("");
             if (!cardService.isPinVerifiedSession()) {
                 syncEditFieldsFromCurrentMember();
@@ -2991,7 +3168,8 @@ public class MainFrame extends JFrame {
                         "Xác nhận CẤP LẠI THẺ MỚI cho khách hàng?\n"
                                 + "- Chủ thẻ: %s\n"
                                 + "- Khóa vĩnh viễn thẻ cũ: %s\n"
-                                + "- Mã thẻ mới: %s (PIN khởi tạo: %s)\n"
+                                + "- Mã thẻ mới: %s (PIN mặc định: %s | PUK mặc định: 888888)\n"
+                                + "- Bảo mật: Chủ thẻ bắt buộc đổi PIN & PUK ở lần đăng nhập đầu tiên\n"
                                 + "- Chuyển nguyên vẹn: Số dư %s VND | %d điểm | Hạng %s",
                         row.displayName, oldCardId, newCardId, initPin,
                         vndFormat.format(curBal), curPts, row.getTierDisplay()),

@@ -5,7 +5,8 @@ Phần mềm thẻ thành viên sân bóng chạy mô phỏng thẻ thông minh 
 ## ✨ Chức năng đã triển khai
 1. **Xác thực PIN & PUK (`OwnerPIN`)**:
    - PIN mặc định: `123456` (sai quá 3 lần tự động khóa thẻ).
-   - PUK Admin mặc định: `88888888` (mở khóa & đặt lại PIN).
+   - PUK mặc định: `888888` (mở khóa & đặt lại PIN).
+   - Khi cấp thẻ mới, **đăng nhập lần đầu bắt buộc đổi cả mã PIN và mã PUK** trước khi sử dụng thẻ.
    - Khóa thẻ khẩn cấp và kiểm tra trạng thái báo mất từ App Android.
 2. **Lưu & Mã hóa thông tin cá nhân bằng AES-128-CBC**:
    - Sinh khóa AES-128 ngẫu nhiên ngay trên thẻ.
@@ -29,12 +30,13 @@ Phần mềm thẻ thành viên sân bóng chạy mô phỏng thẻ thông minh 
 Hệ thống sử dụng mô hình **2 tầng lưu trữ**: bộ nhớ **EEPROM nội bộ trên Thẻ thông minh** (lưu bền vững qua file `data/virtual_card.eeprom`) và **Cloud Firestore (Firebase)** dùng chung với ứng dụng Android.
 
 ### 1. Cơ sở dữ liệu trên Thẻ thông minh (EEPROM Java Card)
-Lưu trữ trực tiếp trong `FootballMemberApplet` và đóng gói nhị phân (header `FBC1`) tại `data/virtual_card.eeprom`:
+Lưu trữ trực tiếp trong `FootballMemberApplet` và đóng gói nhị phân (header `FBC3`) tại `data/cards/<cardId>.eeprom`:
 
 | Nhóm dữ liệu | Trường trong Applet | Kiểu / Kích thước | Quyền truy cập & Ghi chú |
 | :--- | :--- | :--- | :--- |
 | **Xác thực & Khóa** | `pin` (`OwnerPIN`) | 4–8 bytes (mặc định `123456`) | Tối đa 3 lần sai, **không bao giờ đồng bộ lên Firebase** |
-| | `puk` (`OwnerPIN`) | 4–8 bytes (mặc định `88888888`) | Tối đa 5 lần sai, dùng mở khóa & đặt lại PIN |
+| | `puk` (`OwnerPIN`) | 4–8 bytes (mặc định `888888`) | Tối đa 5 lần sai, dùng mở khóa & đặt lại PIN |
+| | `firstLoginFlags` | `byte` (1 byte) | Bắt buộc đổi PIN (`0x01`) & PUK (`0x02`) ở lần đăng nhập đầu tiên của thẻ mới cấp |
 | | `cardLocked` | `boolean` (1 byte) | Tự động `true` khi sai PIN 3 lần hoặc khóa khẩn cấp |
 | **Định danh & AES** | `cardId`, `cardIdLen` | `byte[32]`, `short` | Công khai (`INS_GET_CARD_ID`) để POS tra cứu nhanh |
 | | `aesKey`, `aesIv` | 16 bytes + 16 bytes | Sinh ngẫu nhiên ngay trên thẻ, **chỉ lưu nội bộ thẻ** |

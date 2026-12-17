@@ -247,6 +247,14 @@ public class SmartCardService {
             issuer.topUp(initialBalance);
         }
 
+        // The moi cap luon bat buoc nguoi dung doi ca ma PIN & PUK o lan dang nhap dau tien
+        Applet app = issuer.simulatorRuntime.resolveApplet(issuer.appletAID);
+        if (app instanceof FootballMemberApplet) {
+            ((FootballMemberApplet) app).setFirstLoginFlags(
+                    (byte) (CardConstants.FLAG_MUST_CHANGE_PIN | CardConstants.FLAG_MUST_CHANGE_PUK));
+        }
+        issuer.persistEepromIfConfigured();
+
         IssuedCardResult result = new IssuedCardResult();
         result.cardId = info.cardId.trim();
         result.summary = issuer.getSummary();
@@ -302,9 +310,13 @@ public class SmartCardService {
         issuer.writePersonalInfoPayload(newInfo);
 
         // 3. Chuyen nguyen ven so du, diem va tong chi tieu (giu nguyen hang thanh vien)
+        // va bat buoc doi PIN & PUK o lan dang nhap dau tien cua the moi
         Applet app = issuer.simulatorRuntime.resolveApplet(issuer.appletAID);
         if (app instanceof FootballMemberApplet) {
-            ((FootballMemberApplet) app).seedFinancialState(transferBalance, transferPoints, transferTotalSpent);
+            FootballMemberApplet fma = (FootballMemberApplet) app;
+            fma.seedFinancialState(transferBalance, transferPoints, transferTotalSpent);
+            fma.setFirstLoginFlags(
+                    (byte) (CardConstants.FLAG_MUST_CHANGE_PIN | CardConstants.FLAG_MUST_CHANGE_PUK));
         }
         issuer.persistEepromIfConfigured();
 
@@ -516,6 +528,67 @@ public class SmartCardService {
     // =========================================================================
     // 1. XAC THUC PIN / PUK & KHOA THE
     // =========================================================================
+
+    /**
+     * Huy trang thai xac thuc PIN hien tai (ca phien POS lan chip the) — dung khi nguoi dung
+     * khong hoan tat doi PIN/PUK lan dau.
+     */
+    public void resetPinSession() {
+        pinVerifiedSession = false;
+        if (simulatorRuntime != null && appletAID != null) {
+            try {
+                Applet app = simulatorRuntime.resolveApplet(appletAID);
+                if (app instanceof FootballMemberApplet) {
+                    ((FootballMemberApplet) app).resetPinValidation();
+                }
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    /**
+     * Hoan tat bat buoc doi ma PIN va PUK o lan dang nhap dau tien cua the moi cap.
+     * Kiem tra hop le toan bo truoc khi ghi len chip (doi PUK truoc, sau do doi PIN)
+     * de tranh truong hop nhap sai PUK cu nhung PIN da bi doi.
+     */
+    public void completeFirstLoginChange(
+            String currentPin, String newPin, String currentPuk, String newPuk) throws CardException {
+        requireCard();
+        CardModels.CardSummary sum = getSummary();
+        if (!sum.requiresFirstLoginChange()) {
+            return;
+        }
+        if (sum.mustChangePin) {
+            if (currentPin == null || currentPin.isEmpty()) {
+                throw new CardException("Vui lòng nhập mã PIN hiện tại!", 0x6A80);
+            }
+            validatePinFormat(newPin, "Mã PIN mới");
+            if (newPin.equals(currentPin)) {
+                throw new CardException("Mã PIN mới phải khác mã PIN mặc định/hiện tại!", 0x6A80);
+            }
+        }
+        if (sum.mustChangePuk) {
+            if (currentPuk == null || currentPuk.isEmpty() || currentPuk.length() > CardConstants.PUK_MAX_SIZE) {
+                throw new CardException("Vui lòng nhập mã PUK hiện tại hợp lệ (mặc định: 888888)!", 0x6A80);
+            }
+            validatePukFormat(newPuk, "Mã PUK mới");
+            if (newPuk.equals(currentPuk)) {
+                throw new CardException("Mã PUK mới phải khác mã PUK mặc định/hiện tại!", 0x6A80);
+            }
+            if (sum.mustChangePin && newPuk.equals(newPin)) {
+                throw new CardException("Mã PUK mới phải khác mã PIN mới để đảm bảo bảo mật!", 0x6A80);
+            }
+        }
+
+        // Doi PUK truoc (neu sai PUK cu se dung lai ngay, khong lam doi PIN)
+        if (sum.mustChangePuk) {
+            changePuk(currentPuk, newPuk);
+        }
+        // Sau do doi PIN va tu dong xac thuc lai bang PIN moi
+        if (sum.mustChangePin) {
+            changePin(currentPin, newPin);
+        }
+    }
 
     public void verifyPin(String pin) throws CardException {
         requireCard();
@@ -932,6 +1005,9 @@ public class SmartCardService {
         summary.locked = bb.get() == 1;
         summary.pinTriesRemaining = bb.get() & 0xFF;
         summary.pukTriesRemaining = bb.hasRemaining() ? (bb.get() & 0xFF) : CardConstants.PUK_TRY_LIMIT;
+        byte flags = bb.hasRemaining() ? bb.get() : 0;
+        summary.mustChangePin = (flags & CardConstants.FLAG_MUST_CHANGE_PIN) != 0;
+        summary.mustChangePuk = (flags & CardConstants.FLAG_MUST_CHANGE_PUK) != 0;
         return summary;
     }
 
