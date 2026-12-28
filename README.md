@@ -136,10 +136,13 @@ Danh mục quà tặng đổi điểm thành viên (POS đọc ở Tab 4; nếu 
 ---
 
 ## 🚀 Cách mở và chạy trên NetBeans
-1. Mở **Apache NetBeans** → `File` → `Open Project...` → chọn thư mục **`D:\SmartCard`**.
+1. Mở **Apache NetBeans** → `File` → `Open Project...` → chọn thư mục **`SmartCard`**.
 2. Chờ NetBeans tải dependency Maven (`jcardsim 3.0.5.11` và `firebase-admin 9.4.1`).
-3. *(Tùy chọn – để kết nối Firebase thật với app Android)*:
+3. **Cấu hình file môi trường `.env`** (file `.env` đã nằm trong `.gitignore`, không đẩy lên Git):
+   - Sao chép [`.env.example`](.env.example) thành `.env` tại thư mục gốc dự án `SmartCard/.env`.
+   - Cấu hình mật khẩu Admin (`ADMIN_PASSCODE`) và 3 khóa PayOS (`PAYOS_CLIENT_ID`, `PAYOS_API_KEY`, `PAYOS_CHECKSUM_KEY` — để trống nếu chỉ dùng VietQR Admin).
+4. *(Tùy chọn – để kết nối Firebase thật với app Android)*:
    - Vào **Firebase Console** → **Project Settings** → **Service accounts** → **Generate new private key**.
-   - Đổi tên file tải về thành `serviceAccountKey.json` và đặt vào **`D:\SmartCard\serviceAccountKey.json`**.
+   - Đổi tên file tải về thành `serviceAccountKey.json` và đặt vào **`SmartCard/serviceAccountKey.json`**.
    - *(Nếu chưa có file này, phần mềm vẫn chạy đầy đủ mọi chức năng thẻ ở chế độ Offline Demo).*
-4. Nhấn **Run Project (F6)** để khởi chạy giao diện POS `MainFrame`.
+5. Nhấn **Run Project (F6)** để khởi chạy giao diện POS `MainFrame`.

@@ -71,8 +71,11 @@ nb-configuration.xml
 Thumbs.db
 desktop.ini
 
-# Environment & Secrets (Firebase / Google Cloud)
+# Environment & Secrets (Firebase / Google Cloud / PayOS / Admin)
 .env
+.env.local
+.env.*.local
+!.env.example
 serviceAccountKey.json
 *.jks
 *.p12
