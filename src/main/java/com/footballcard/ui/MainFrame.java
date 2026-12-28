@@ -1224,7 +1224,8 @@ public class MainFrame extends JFrame {
         btnAdminLockSelected = UiTheme.dangerButton("Khóa thẻ", UiTheme.IconType.LOCK);
         btnAdminLockSelected.addActionListener(e -> onAdminSetCardsLocked(true));
 
-        btnAdminReplaceCard = UiTheme.warningButton("Cấp lại thẻ (giữ số dư)", UiTheme.IconType.REFRESH);
+        btnAdminReplaceCard = UiTheme.warningButton("Cấp lại thẻ", UiTheme.IconType.REFRESH);
+        btnAdminReplaceCard.setToolTipText("Cấp lại thẻ mới và chuyển toàn bộ số dư, điểm tích lũy từ thẻ bị mất");
         btnAdminReplaceCard.addActionListener(e -> onAdminReplaceLostCard());
 
         JButton btnLoadToPos = UiTheme.secondaryButton("Đưa vào POS", UiTheme.IconType.CARD);
