@@ -147,6 +147,7 @@ public class MainFrame extends JFrame {
     private JTextField txtBatchInitBalance;
     private JProgressBar prgBatchIssue;
     private JButton btnBatchIssue;
+    private JButton btnAdminTopUpSelected;
     private JButton btnAdminLockSelected;
     private JButton btnAdminUnlockSelected;
 
@@ -1183,10 +1184,10 @@ public class MainFrame extends JFrame {
         JScrollPane tableScroll = UiTheme.cleanScrollPane(tblAdminUsers);
         UiTheme.RoundedPanel tableCard = UiTheme.createSectionCard(
                 "Danh sách người dùng & quản lý trạng thái thẻ",
-                "Tích chọn để cấp/khóa/mở thẻ hàng loạt — Nhấp đúp vào 1 dòng để xem & sửa hồ sơ chi tiết",
+                "Chọn thành viên để cấp/nạp/khóa/mở thẻ — Nhấp đúp vào 1 dòng để xem, sửa hồ sơ & nạp tiền trực tiếp",
                 UiTheme.IconType.USERS, tableScroll);
 
-        // Hàng 4: Khung cấu hình Cấp thẻ hàng loạt & Mở / Khóa thẻ
+        // Hàng 4: Khung cấu hình Cấp thẻ hàng loạt, Nạp tiền trực tiếp & Mở / Khóa thẻ
         JPanel actionsBody = new JPanel(new MigLayout("fillx, insets 0, gap 8 8",
                 "[][88!][][88!][][96!][][84!][grow, fill]", "[][][]"));
         actionsBody.setOpaque(false);
@@ -1200,6 +1201,9 @@ public class MainFrame extends JFrame {
 
         btnBatchIssue = UiTheme.primaryButton("Cấp thẻ hàng loạt", UiTheme.IconType.CARD);
         btnBatchIssue.addActionListener(e -> onAdminBatchIssueCards());
+
+        btnAdminTopUpSelected = UiTheme.primaryButton("Nạp tiền thành viên", UiTheme.IconType.WALLET);
+        btnAdminTopUpSelected.addActionListener(e -> onAdminTopUpSelectedUser());
 
         btnAdminUnlockSelected = UiTheme.infoButton("Mở khóa thẻ", UiTheme.IconType.UNLOCK);
         btnAdminUnlockSelected.addActionListener(e -> onAdminSetCardsLocked(false));
@@ -1232,17 +1236,18 @@ public class MainFrame extends JFrame {
         actionsBody.add(txtBatchInitBalance, "growx, h 30!");
         actionsBody.add(btnBatchIssue, "growx, h 32!, wrap");
 
-        actionsBody.add(btnAdminUnlockSelected, "span 9, split 5, gapright 6, h 32!");
+        actionsBody.add(btnAdminTopUpSelected, "span 9, split 4, gapright 6, h 32!");
+        actionsBody.add(btnAdminUnlockSelected, "gapright 6, h 32!");
         actionsBody.add(btnAdminLockSelected, "gapright 6, h 32!");
-        actionsBody.add(btnAdminReplaceCard, "gapright 6, h 32!");
-        actionsBody.add(btnLoadToPos, "gapright 6, h 32!");
-        actionsBody.add(btnExportCsv, "h 32!, wrap");
+        actionsBody.add(btnAdminReplaceCard, "h 32!, wrap");
 
-        actionsBody.add(prgBatchIssue, "span 9, growx, h 22!");
+        actionsBody.add(btnLoadToPos, "span 9, split 4, gapright 6, h 30!");
+        actionsBody.add(btnExportCsv, "gapright 8, h 30!");
+        actionsBody.add(prgBatchIssue, "growx, h 28!");
 
         UiTheme.RoundedPanel actionsCard = UiTheme.createSectionCard(
-                "Cấp thẻ hàng loạt & Điều khiển thẻ",
-                "Tự động tạo mã thẻ, thiết lập PIN/số dư ban đầu và đồng bộ tài khoản thành viên",
+                "Cấp thẻ hàng loạt, Nạp tiền & Điều khiển thẻ",
+                "Cấp thẻ mới, cộng tiền trực tiếp cho thành viên, mở/khóa thẻ và cấu hình mã QR nhận tiền của Admin",
                 UiTheme.IconType.SHIELD, actionsBody);
 
         root.add(kpiRow, "growx, wrap");
@@ -2848,23 +2853,85 @@ public class MainFrame extends JFrame {
                 errors.isEmpty() ? JOptionPane.INFORMATION_MESSAGE : JOptionPane.WARNING_MESSAGE);
     }
 
+    private void onAdminTopUpSelectedUser() {
+        if (!isAdminMode) {
+            return;
+        }
+        CardModels.AdminUserCardRow target = null;
+        List<CardModels.AdminUserCardRow> checked = getSelectedAdminRows();
+        if (!checked.isEmpty()) {
+            target = checked.get(0);
+        } else {
+            int selectedRow = tblAdminUsers.getSelectedRow();
+            if (selectedRow >= 0 && selectedRow < adminFilteredUsers.size()) {
+                target = adminFilteredUsers.get(selectedRow);
+            }
+        }
+        if (target == null) {
+            showError("Hãy chọn hoặc tích chọn 1 thành viên trong bảng để nạp tiền vào thẻ!");
+            return;
+        }
+        if (!target.hasCard()) {
+            showError("Thành viên " + safeFieldValue(target.displayName, target.uid)
+                    + " chưa được cấp thẻ!\nVui lòng cấp thẻ trước khi nạp tiền.");
+            return;
+        }
+        JDialog dlg = createAdminMemberDetailDialog(target, "TOPUP");
+        dlg.setVisible(true);
+    }
+
+
     private void openAdminMemberDetailDialog(CardModels.AdminUserCardRow row) {
         if (!isAdminMode || row == null) {
             return;
         }
-        JDialog dlg = createAdminMemberDetailDialog(row);
+        JDialog dlg = createAdminMemberDetailDialog(row, "VIEW");
         dlg.setVisible(true);
     }
 
     private JDialog createAdminMemberDetailDialog(CardModels.AdminUserCardRow row) {
+        return createAdminMemberDetailDialog(row, "VIEW");
+    }
+
+    private Path resolveLocalCardFile(String cardId) {
+        if (cardId == null || cardId.trim().isEmpty()) {
+            return null;
+        }
+        Path managed = SmartCardService.getCardFilePath(ADMIN_CARDS_DIR, cardId);
+        if (Files.isRegularFile(managed)) {
+            return managed;
+        }
+        Path defaultCard = Paths.get("data", "virtual_card.eeprom");
+        if (Files.isRegularFile(defaultCard)) {
+            String defaultId = SmartCardService.readCardIdFromDisk(defaultCard);
+            if (defaultId != null && defaultId.equalsIgnoreCase(cardId.trim())) {
+                return defaultCard;
+            }
+        }
+        return managed;
+    }
+
+    private boolean isCardCurrentlyInserted(String cardId) {
+        if (cardId == null || cardId.trim().isEmpty() || !cardService.isCardInserted()) {
+            return false;
+        }
+        try {
+            String activeId = cardService.getCardId();
+            return activeId != null && activeId.equalsIgnoreCase(cardId.trim());
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private JDialog createAdminMemberDetailDialog(CardModels.AdminUserCardRow row, String initialCard) {
         JDialog dlg = new JDialog(this, "Hồ sơ thành viên — " + safeFieldValue(row.displayName, row.uid), true);
-        dlg.setSize(820, 605);
+        dlg.setSize(820, 610);
         dlg.setMinimumSize(new Dimension(740, 540));
         dlg.setLocationRelativeTo(this);
         dlg.getContentPane().setBackground(UiTheme.BG_CANVAS);
 
-        Path cardFile = row.hasCard() ? SmartCardService.getCardFilePath(ADMIN_CARDS_DIR, row.cardId) : null;
-        boolean hasLocalCard = cardFile != null && Files.isRegularFile(cardFile);
+        Path cardFile = row.hasCard() ? resolveLocalCardFile(row.cardId) : null;
+        boolean hasLocalCard = (cardFile != null && Files.isRegularFile(cardFile)) || isCardCurrentlyInserted(row.cardId);
 
         // Trạng thái hồ sơ đang xem / sửa bên trong hộp thoại
         final CardModels.MemberInfo[] loadedInfo = new CardModels.MemberInfo[1];
@@ -3074,7 +3141,75 @@ public class MainFrame extends JFrame {
         editForm.add(UiTheme.formLabel("Đội bóng:"));
         editForm.add(tfTeam, "span 3, h 36!");
 
-        // Hàm đồng bộ dữ liệu vào bảng VIEW và form EDIT
+        // ===================== TRẠNG THÁI 3: TOPUP (CÁCH 2 — ADMIN NẠP TIỀN TRỰC TIẾP) =====================
+        JPanel topUpContent = new JPanel(new MigLayout("fill, insets 4 0 0 0, gap 16 10", "[136!][grow, fill]", "[grow, fill]"));
+        topUpContent.setOpaque(false);
+
+        JPanel dlgTopUpAvatarCol = new JPanel(new MigLayout("wrap 1, insets 0, gapy 8", "[136!, center]"));
+        dlgTopUpAvatarCol.setOpaque(false);
+        UiTheme.AvatarView dlgTopUpAvatar = new UiTheme.AvatarView(
+                108, 16, UiTheme.BG_SUBTLE, UiTheme.BORDER_STRONG, UiTheme.SLATE_BADGE_DOT);
+        JLabel lblDlgTopUpCardId = new JLabel(safeFieldValue(row.cardId, "Chưa cấp thẻ"), SwingConstants.CENTER);
+        lblDlgTopUpCardId.setFont(UiTheme.monoFont(Font.BOLD, 12));
+        lblDlgTopUpCardId.setForeground(UiTheme.BRAND_NAVY);
+        dlgTopUpAvatarCol.add(dlgTopUpAvatar);
+        dlgTopUpAvatarCol.add(lblDlgTopUpCardId, "growx");
+
+        JPanel topUpForm = new JPanel(new MigLayout("wrap 2, fillx, insets 0, gap 10 10", "[145!, right][grow, fill]"));
+        topUpForm.setOpaque(false);
+
+        JLabel lblTopUpMemberName = new JLabel();
+        lblTopUpMemberName.setFont(UiTheme.uiFont(Font.BOLD, 15));
+        lblTopUpMemberName.setForeground(UiTheme.BRAND_NAVY);
+
+        JLabel lblTopUpStatus = new JLabel();
+        lblTopUpStatus.setFont(UiTheme.uiFont(Font.BOLD, 12));
+
+        JLabel lblTopUpCurrentBalance = new JLabel();
+        lblTopUpCurrentBalance.setFont(UiTheme.uiFont(Font.BOLD, 18));
+        lblTopUpCurrentBalance.setForeground(UiTheme.EMERALD_TEXT);
+
+        JTextField tfAdminTopUpAmount = UiTheme.textField("", "Nhập số tiền cần cộng vào thẻ (VND)");
+        JTextField tfAdminTopUpNote = UiTheme.textField("Admin nạp tiền trực tiếp tại quầy", "Ghi chú giao dịch nạp tiền");
+
+        UiTheme.RoundedPanel topUpSummaryBox = new UiTheme.RoundedPanel(
+                new MigLayout("wrap 2, fillx, insets 12 14 12 14, gap 10 6", "[130!, right][grow, fill]"),
+                10, UiTheme.BG_SUBTLE, UiTheme.BORDER_SUBTLE);
+        topUpSummaryBox.add(UiTheme.formLabel("Thành viên:"));
+        topUpSummaryBox.add(lblTopUpMemberName, "growx");
+        topUpSummaryBox.add(UiTheme.formLabel("Trạng thái thẻ:"));
+        topUpSummaryBox.add(lblTopUpStatus, "growx");
+        topUpSummaryBox.add(UiTheme.formLabel("Số dư hiện tại:"));
+        topUpSummaryBox.add(lblTopUpCurrentBalance, "growx");
+
+        topUpForm.add(topUpSummaryBox, "span 2, growx, gapbottom 4");
+        topUpForm.add(UiTheme.formLabel("Số tiền nạp (VND):"));
+        topUpForm.add(tfAdminTopUpAmount, "h 36!");
+
+        int[] adminQuickAmounts = new int[] { 100000, 200000, 500000, 1000000 };
+        for (int i = 0; i < adminQuickAmounts.length; i++) {
+            int amt = adminQuickAmounts[i];
+            JButton chip = UiTheme.quickChipButton("+" + vndFormat.format(amt));
+            chip.addActionListener(e -> tfAdminTopUpAmount.setText(String.valueOf(amt)));
+            String cc = (i == 0) ? "span 2, split 4, growx, h 30!" : "growx, h 30!";
+            topUpForm.add(chip, cc);
+        }
+
+        topUpForm.add(UiTheme.formLabel("Ghi chú giao dịch:"));
+        topUpForm.add(tfAdminTopUpNote, "h 36!");
+
+        JLabel lblTopUpSecurityNote = new JLabel(
+                !hasLocalCard
+                        ? "Lưu ý: Chưa tìm thấy file thẻ cục bộ cho mã thẻ này — hãy cấp thẻ hoặc đưa thẻ vào đầu đọc POS trước."
+                        : (("locked".equalsIgnoreCase(row.cardStatus) || "lost".equalsIgnoreCase(row.cardStatus))
+                                ? "Lưu ý: Thẻ đang bị khóa hoặc báo mất — cần mở khóa thẻ trước khi cộng tiền."
+                                : "Xác thực bảo mật: Hệ thống tự động ký số RSA-1024 và xác minh Khóa Quản trị (Slot 3) trực tiếp trên chip thẻ."));
+        lblTopUpSecurityNote.setFont(UiTheme.uiFont(hasLocalCard ? Font.PLAIN : Font.BOLD, 11));
+        lblTopUpSecurityNote.setForeground(hasLocalCard && !"locked".equalsIgnoreCase(row.cardStatus) && !"lost".equalsIgnoreCase(row.cardStatus)
+                ? UiTheme.TEXT_MUTED : UiTheme.AMBER_TEXT);
+        topUpForm.add(lblTopUpSecurityNote, "span 2, growx, gaptop 2");
+
+        // Hàm đồng bộ dữ liệu vào bảng VIEW, form EDIT và màn TOPUP
         Runnable syncDialogViews = () -> {
             CardModels.MemberInfo m = loadedInfo[0];
             dlg.setTitle("Hồ sơ thành viên — " + safeFieldValue(m.fullName, row.uid));
@@ -3092,15 +3227,29 @@ public class MainFrame extends JFrame {
             dlgTableModel.addRow(new Object[] { "Số dư ví thẻ", vndFormat.format(row.balance) + " VND" });
             dlgTableModel.addRow(new Object[] { "Điểm tích lũy", row.loyaltyPoints + " điểm" });
 
+            lblTopUpMemberName.setText(safeFieldValue(m.fullName, row.uid));
+            lblDlgTopUpCardId.setText(safeFieldValue(m.cardId, "Chưa cấp thẻ"));
+            lblTopUpStatus.setText(row.getStatusLabel());
+            if ("active".equalsIgnoreCase(row.cardStatus)) {
+                lblTopUpStatus.setForeground(UiTheme.EMERALD_TEXT);
+            } else if ("locked".equalsIgnoreCase(row.cardStatus) || "lost".equalsIgnoreCase(row.cardStatus)) {
+                lblTopUpStatus.setForeground(UiTheme.RED_TEXT);
+            } else {
+                lblTopUpStatus.setForeground(UiTheme.AMBER_TEXT);
+            }
+            lblTopUpCurrentBalance.setText(vndFormat.format(row.balance) + " VND");
+
             if (currentAvatar[0] != null && currentAvatar[0].length > 0) {
                 String avLabel = String.format(Locale.US, "Trên thẻ (%.1f KB)", currentAvatar[0].length / 1024.0);
                 dlgViewAvatar.setAvatarBytes(currentAvatar[0]);
                 dlgEditAvatar.setAvatarBytes(currentAvatar[0]);
+                dlgTopUpAvatar.setAvatarBytes(currentAvatar[0]);
                 lblDlgViewAvatar.setText(avLabel);
                 lblDlgEditAvatar.setText(avLabel);
             } else {
                 dlgViewAvatar.clearAvatar();
                 dlgEditAvatar.clearAvatar();
+                dlgTopUpAvatar.clearAvatar();
                 lblDlgViewAvatar.setText(hasLocalCard ? "Chưa có ảnh" : "Chưa có thẻ cục bộ");
                 lblDlgEditAvatar.setText(hasLocalCard ? "Chưa có ảnh" : "Cấp thẻ để lưu ảnh");
             }
@@ -3126,6 +3275,20 @@ public class MainFrame extends JFrame {
                     "Thông báo", JOptionPane.INFORMATION_MESSAGE);
         });
 
+        JButton btnDlgTopUp = UiTheme.primaryButton("Nạp tiền vào thẻ", UiTheme.IconType.WALLET);
+        btnDlgTopUp.setEnabled(hasLocalCard && !"locked".equalsIgnoreCase(row.cardStatus) && !"lost".equalsIgnoreCase(row.cardStatus));
+        if (!hasLocalCard) {
+            btnDlgTopUp.setToolTipText("Thành viên chưa có file thẻ cục bộ — vui lòng cấp thẻ trước");
+        } else if ("locked".equalsIgnoreCase(row.cardStatus) || "lost".equalsIgnoreCase(row.cardStatus)) {
+            btnDlgTopUp.setToolTipText("Thẻ đang bị khóa hoặc báo mất — cần mở khóa trước khi nạp tiền");
+        }
+        btnDlgTopUp.addActionListener(e -> {
+            tfAdminTopUpAmount.setText("");
+            syncDialogViews.run();
+            dlgCards.show(root, "TOPUP");
+            SwingUtilities.invokeLater(tfAdminTopUpAmount::requestFocusInWindow);
+        });
+
         JButton btnDlgEdit = UiTheme.infoButton("Sửa thông tin", UiTheme.IconType.EDIT);
         btnDlgEdit.addActionListener(e -> {
             pendingAvatar[0] = currentAvatar[0];
@@ -3140,8 +3303,9 @@ public class MainFrame extends JFrame {
 
         viewContent.add(dlgViewAvatarCol, "aligny top");
         viewContent.add(spDetail, "grow, wrap");
-        viewContent.add(btnDlgReload, "span 2, split 3, alignx left, gaptop 4, gapright 8, h 36!");
+        viewContent.add(btnDlgTopUp, "span 2, split 4, alignx left, gaptop 4, gapright 8, h 36!");
         viewContent.add(btnDlgEdit, "gapright 8, h 36!");
+        viewContent.add(btnDlgReload, "gapright 8, h 36!");
         viewContent.add(btnDlgClose, "h 36!");
 
         UiTheme.RoundedPanel viewCard = UiTheme.createSectionCard(
@@ -3150,6 +3314,108 @@ public class MainFrame extends JFrame {
                         ? "Dữ liệu cá nhân, ảnh và ví thẻ được đọc từ chip thẻ & hệ thống quản trị"
                         : "Tài khoản chưa có file thẻ cục bộ — hiển thị hồ sơ quản trị từ hệ thống",
                 UiTheme.IconType.USER, viewContent);
+
+        // Nút thao tác ở màn TOPUP (Cách 2: Admin nạp tiền trực tiếp)
+        JButton btnConfirmAdminTopUp = UiTheme.primaryButton("Cộng tiền vào thẻ", UiTheme.IconType.WALLET);
+        btnConfirmAdminTopUp.setEnabled(hasLocalCard && !"locked".equalsIgnoreCase(row.cardStatus) && !"lost".equalsIgnoreCase(row.cardStatus));
+        btnConfirmAdminTopUp.addActionListener(e -> {
+            try {
+                if (!hasLocalCard) {
+                    throw new SmartCardService.CardException("Không tìm thấy file thẻ cục bộ để cộng tiền!", 0x6A82);
+                }
+                if ("locked".equalsIgnoreCase(row.cardStatus) || "lost".equalsIgnoreCase(row.cardStatus)) {
+                    throw new SmartCardService.CardException("Thẻ đang bị khóa hoặc báo mất! Hãy mở khóa trước khi nạp tiền.",
+                            CardConstants.SW_CARD_LOCKED & 0xFFFF);
+                }
+                int amount = parseVndAmount(tfAdminTopUpAmount.getText());
+                if (amount <= 0) {
+                    throw new SmartCardService.CardException("Số tiền nạp phải lớn hơn 0!",
+                            CardConstants.SW_INVALID_AMOUNT & 0xFFFF);
+                }
+                String note = tfAdminTopUpNote.getText().trim();
+                if (note.isEmpty()) {
+                    note = "Admin nạp tiền trực tiếp tại quầy";
+                }
+                long expectedNewBalance = (long) row.balance + amount;
+                int confirm = JOptionPane.showConfirmDialog(dlg,
+                        String.format(
+                                "Xác nhận ADMIN NẠP TIỀN trực tiếp vào thẻ?\n- Thành viên: %s (%s)\n- Số dư hiện tại: %s VND\n- Số tiền cộng: +%s VND\n- Số dư mới dự kiến: %s VND\n- Ghi chú: %s",
+                                safeFieldValue(loadedInfo[0].fullName, row.uid),
+                                safeFieldValue(row.cardId, ""),
+                                vndFormat.format(row.balance),
+                                vndFormat.format(amount),
+                                vndFormat.format(expectedNewBalance),
+                                note),
+                        "Xác nhận Admin nạp tiền", JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE);
+                if (confirm != JOptionPane.YES_OPTION) {
+                    return;
+                }
+
+                boolean isCurrentPosCard = false;
+                if (cardService.isCardInserted()) {
+                    try {
+                        String activeId = cardService.getCardId();
+                        isCurrentPosCard = activeId != null && activeId.equalsIgnoreCase(row.cardId);
+                    } catch (Exception ignored) {
+                    }
+                }
+
+                SmartCardService.AdminTopUpResult topUpRes;
+                if (isCurrentPosCard) {
+                    topUpRes = cardService.adminTopUpInsertedCard(amount);
+                    if (cardService.isPinVerifiedSession()) {
+                        refreshCardSummary();
+                    }
+                } else {
+                    topUpRes = SmartCardService.adminTopUpOnDisk(cardFile, amount);
+                }
+
+                if (topUpRes != null && topUpRes.summary != null) {
+                    row.balance = topUpRes.summary.balance;
+                    row.loyaltyPoints = topUpRes.summary.loyaltyPoints;
+                    row.totalSpent = topUpRes.summary.totalSpent;
+                    row.memberTier = topUpRes.summary.getTierKey();
+
+                    if (firebaseService.isConnected()) {
+                        firebaseService.syncCardToUser(row.uid, row.cardId, topUpRes.summary, null);
+                        firebaseService.recordCardTransaction(
+                                row.uid, row.cardId, "topup", amount, 0, note, "", topUpRes.rsaSignatureBase64);
+                    }
+                }
+
+                tfAdminTopUpAmount.setText("");
+                applyAdminFilter();
+                syncDialogViews.run();
+                dlgCards.show(root, "VIEW");
+
+                JOptionPane.showMessageDialog(dlg, String.format(
+                        "ADMIN NẠP TIỀN THÀNH CÔNG!\n- Thành viên: %s (%s)\n- Đã cộng: +%s VND\n- Số dư mới trên thẻ: %s VND\n- Đã ký số RSA-1024 & lưu đồng bộ hệ thống.",
+                        safeFieldValue(loadedInfo[0].fullName, row.uid),
+                        safeFieldValue(row.cardId, ""),
+                        vndFormat.format(amount),
+                        vndFormat.format(row.balance)),
+                        "Nạp tiền thành công", JOptionPane.INFORMATION_MESSAGE);
+            } catch (NumberFormatException nfe) {
+                JOptionPane.showMessageDialog(dlg, "Vui lòng nhập số tiền nạp hợp lệ (VND)!",
+                        "Thông báo", JOptionPane.ERROR_MESSAGE);
+            } catch (Exception ex) {
+                JOptionPane.showMessageDialog(dlg, ex.getMessage(), "Thông báo", JOptionPane.ERROR_MESSAGE);
+            }
+        });
+
+        JButton btnBackFromTopUp = UiTheme.secondaryButton("Quay lại", null);
+        btnBackFromTopUp.addActionListener(e -> dlgCards.show(root, "VIEW"));
+
+        topUpForm.add(btnConfirmAdminTopUp, "span 2, split 2, alignx left, gaptop 10, gapright 10, h 38!");
+        topUpForm.add(btnBackFromTopUp, "h 38!");
+
+        topUpContent.add(dlgTopUpAvatarCol, "aligny top");
+        topUpContent.add(topUpForm, "growx");
+
+        UiTheme.RoundedPanel topUpCard = UiTheme.createSectionCard(
+                "Admin nạp tiền trực tiếp vào thẻ thành viên",
+                "Cộng tiền trực tiếp vào chip thẻ cho thành viên không cần nhập PIN • Tự động lưu EEPROM & đồng bộ Firestore",
+                UiTheme.IconType.WALLET, topUpContent);
 
         // Nút thao tác ở màn EDIT
         JButton btnDlgSave = UiTheme.primaryButton("Lưu", UiTheme.IconType.SAVE);
@@ -3255,7 +3521,12 @@ public class MainFrame extends JFrame {
 
         root.add(viewCard, "VIEW");
         root.add(editCard, "EDIT");
-        dlgCards.show(root, "VIEW");
+        root.add(topUpCard, "TOPUP");
+        String targetCard = ("EDIT".equals(initialCard) || "TOPUP".equals(initialCard)) ? initialCard : "VIEW";
+        dlgCards.show(root, targetCard);
+        if ("TOPUP".equals(targetCard)) {
+            SwingUtilities.invokeLater(tfAdminTopUpAmount::requestFocusInWindow);
+        }
 
         dlg.setContentPane(root);
         return dlg;

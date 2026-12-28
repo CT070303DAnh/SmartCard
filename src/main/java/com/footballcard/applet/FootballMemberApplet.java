@@ -1398,6 +1398,31 @@ public class FootballMemberApplet extends Applet {
         }
     }
 
+    /**
+     * Tang Quan tri Admin (jCardSim): Nap tien truc tiep vao vi the cho thanh vien bang xac thuc Khe 3
+     * (Admin Recovery Secret), ghi Ring Buffer TX_TOP_UP ma khong can PIN cua chu the.
+     */
+    public int adminTopUp(byte[] adminSecret, int amountVnd, int timestampSec) {
+        if (adminSecret == null || adminSecret.length == 0) {
+            ISOException.throwIt(CardConstants.SW_KEY_UNWRAP_FAILED);
+        }
+        checkNotLocked();
+        if (amountVnd <= 0) {
+            ISOException.throwIt(CardConstants.SW_INVALID_AMOUNT);
+        }
+        byte[] tmpMk = new byte[AES_BLOCK_SIZE];
+        try {
+            // Xac thuc quyen Admin bang cach mo thu Khe 3 (kiem chung KCV 16B) roi xoa ngay khoi RAM
+            unwrapMasterKeyFromSlot(adminSecret, (short) 0, (short) adminSecret.length,
+                    adminSalt, adminWrapIv, wrappedMkByAdmin, tmpMk);
+            balance += amountVnd;
+            appendTxHistory(CardConstants.TX_TOP_UP, amountVnd, 0, timestampSec);
+            return balance;
+        } finally {
+            Util.arrayFillNonAtomic(tmpMk, (short) 0, AES_BLOCK_SIZE, (byte) 0);
+        }
+    }
+
     // =========================================================================
     // HELPER DOC / GHI INT 4-BYTE BIG-ENDIAN
     // =========================================================================

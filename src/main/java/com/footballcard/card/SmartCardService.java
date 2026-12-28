@@ -492,6 +492,87 @@ public class SmartCardService {
     }
 
     /**
+     * Ket qua nap tien truc tiep boi Quan tri vien (kem chu ky so RSA da xac minh).
+     */
+    public static class AdminTopUpResult {
+        public CardModels.CardSummary summary;
+        public String rsaSignatureBase64;
+    }
+
+    /**
+     * Cach 2 — Quan tri Admin nap tien truc tiep vao file the EEPROM tren o cung (khong can PIN chu the):
+     * 1. Xac thuc ky so RSA-1024 chong gia mao the.
+     * 2. Xac thuc quyen Admin qua Khe 3 (Admin Recovery Secret) va cong tien + ghi Ring Buffer TX_TOP_UP.
+     * 3. Luu atomic FBC4 ra file .eeprom.
+     */
+    public static AdminTopUpResult adminTopUpOnDisk(Path eepromPath, int amountVnd) throws CardException {
+        return adminTopUpOnDisk(eepromPath, CardConstants.ADMIN_RECOVERY_SECRET, amountVnd);
+    }
+
+    public static AdminTopUpResult adminTopUpOnDisk(
+            Path eepromPath, byte[] adminSecret, int amountVnd) throws CardException {
+        if (eepromPath == null || !Files.isRegularFile(eepromPath)) {
+            throw new CardException("Không tìm thấy file thẻ EEPROM cục bộ để nạp tiền!", 0x6A82);
+        }
+        if (amountVnd <= 0) {
+            throw new CardException("Số tiền nạp phải lớn hơn 0!", CardConstants.SW_INVALID_AMOUNT & 0xFFFF);
+        }
+        SmartCardService svc = new SmartCardService();
+        svc.setStoragePath(eepromPath);
+        svc.insertOrReinsertCard();
+        try {
+            return svc.adminTopUpInsertedCard(adminSecret, amountVnd);
+        } finally {
+            svc.ejectCard();
+        }
+    }
+
+    /**
+     * Cach 2 — Quan tri Admin nap tien truc tiep vao the dang cam tren dau doc POS (co xac thuc ky so RSA & Khe 3).
+     */
+    public AdminTopUpResult adminTopUpInsertedCard(int amountVnd) throws CardException {
+        return adminTopUpInsertedCard(CardConstants.ADMIN_RECOVERY_SECRET, amountVnd);
+    }
+
+    public AdminTopUpResult adminTopUpInsertedCard(byte[] adminSecret, int amountVnd) throws CardException {
+        requireCard();
+        if (amountVnd <= 0) {
+            throw new CardException("Số tiền nạp phải lớn hơn 0!", CardConstants.SW_INVALID_AMOUNT & 0xFFFF);
+        }
+        if (getSummary().locked) {
+            throw new CardException("Thẻ đang bị KHÓA! Vui lòng mở khóa thẻ trước khi nạp tiền.",
+                    CardConstants.SW_CARD_LOCKED & 0xFFFF);
+        }
+        // Xac thuc ky so RSA-1024 truoc khi cong tien
+        SignatureVerificationRecord sigRec = verifyOperationSignature(
+                "ADMIN_TOP_UP", "Admin nạp tiền (" + amountVnd + " VND)", String.valueOf(amountVnd));
+
+        Applet app = simulatorRuntime.resolveApplet(appletAID);
+        if (!(app instanceof FootballMemberApplet)) {
+            throw new CardException("Không thể truy cập applet thẻ hiện tại!", 0x6F00);
+        }
+        int nowSec = (int) (System.currentTimeMillis() / 1000L);
+        try {
+            ((FootballMemberApplet) app).adminTopUp(adminSecret, amountVnd, nowSec);
+        } catch (javacard.framework.ISOException isoEx) {
+            int sw = isoEx.getReason() & 0xFFFF;
+            if (sw == (CardConstants.SW_KEY_UNWRAP_FAILED & 0xFFFF)) {
+                throw new CardException("Khóa Quản trị (Slot 3) không hợp lệ! Không thể nạp tiền.", sw);
+            }
+            if (sw == (CardConstants.SW_CARD_LOCKED & 0xFFFF)) {
+                throw new CardException("Thẻ đang bị KHÓA! Vui lòng mở khóa thẻ trước khi nạp tiền.", sw);
+            }
+            throw new CardException("Admin nạp tiền thất bại (SW=" + hexSW(sw) + ")", sw);
+        }
+        persistEepromIfConfigured();
+
+        AdminTopUpResult result = new AdminTopUpResult();
+        result.summary = getSummary();
+        result.rsaSignatureBase64 = sigRec.signatureBase64;
+        return result;
+    }
+
+    /**
      * Doc nhanh thong tin tom tat (so du, diem, trang thai khoa) tu 1 file EEPROM tren o cung.
      */
     public static CardModels.CardSummary readSummaryFromDisk(Path eepromPath) {
