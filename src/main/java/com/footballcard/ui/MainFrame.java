@@ -3,6 +3,7 @@ package com.footballcard.ui;
 import com.footballcard.applet.CardConstants;
 import com.footballcard.card.CardModels;
 import com.footballcard.card.SmartCardService;
+import com.footballcard.config.EnvConfig;
 import com.footballcard.firebase.FirebaseSyncService;
 import net.miginfocom.swing.MigLayout;
 
@@ -45,8 +46,7 @@ public class MainFrame extends JFrame {
     private static final DateTimeFormatter RSA_TIME_FMT = DateTimeFormatter.ofPattern("HH:mm:ss")
             .withZone(ZoneId.systemDefault());
 
-    // Phân quyền chế độ Nhân viên POS vs. Quản trị Admin
-    private static final String ADMIN_PASSCODE = "admin123";
+    // Phân quyền chế độ Nhân viên POS vs. Quản trị Admin (mật khẩu đọc từ file môi trường .env: ADMIN_PASSCODE)
     private boolean isAdminMode = false;
     private JTabbedPane mainTabs;
     private JPanel adminTabPanel;
@@ -3298,9 +3298,17 @@ public class MainFrame extends JFrame {
             setAdminMode(false);
             return;
         }
+        EnvConfig.reload();
+        if (!EnvConfig.isAdminPasscodeConfigured()) {
+            showError("Chưa cấu hình mật khẩu Admin (ADMIN_PASSCODE) trong file môi trường!\n"
+                    + "Vui lòng cấu hình khóa ADMIN_PASSCODE trong file:\n"
+                    + EnvConfig.getActiveEnvFilePath().toAbsolutePath()
+                    + "\n(Tham khảo mẫu tại file .env.example)");
+            return;
+        }
         JPanel dlg = new JPanel(new MigLayout("wrap 1, insets 6 4 4 4, gapy 6", "[290!, fill]"));
         dlg.setBackground(Color.WHITE);
-        JPasswordField pf = UiTheme.passwordField("", "Nhập mật khẩu Admin (mặc định: admin123)");
+        JPasswordField pf = UiTheme.passwordField("", "Nhập mật khẩu Admin (cấu hình trong .env)");
         pf.addAncestorListener(new AncestorListener() {
             @Override
             public void ancestorAdded(AncestorEvent e) {
@@ -3317,7 +3325,7 @@ public class MainFrame extends JFrame {
         if (ok != JOptionPane.OK_OPTION) return;
 
         String entered = new String(pf.getPassword());
-        if (!ADMIN_PASSCODE.equals(entered)) {
+        if (!EnvConfig.verifyAdminPasscode(entered)) {
             showError("Mật khẩu Quản trị viên không chính xác!");
             return;
         }
