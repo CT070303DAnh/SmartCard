@@ -1,0 +1,192 @@
+<mxfile host="app.diagrams.net" modified="2026-12-28T16:10:00.000Z" agent="Antigravity" version="24.7.0" type="device">
+  <diagram id="overview-flow" name="Tổng quan luồng dự án SmartCard">
+    <mxGraphModel dx="1420" dy="900" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1654" pageHeight="1169" math="0" shadow="0">
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+
+        <!-- TITLE -->
+        <mxCell id="title" value="SƠ ĐỒ TỔNG QUÁT KIẾN TRÚC &amp; LUỒNG NGHIỆP VỤ — FOOTBALL MEMBER SMARTCARD" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=20;fontStyle=1;fontColor=#0F172A;" vertex="1" parent="1">
+          <mxGeometry x="220" y="20" width="1200" height="36" as="geometry"/>
+        </mxCell>
+        <mxCell id="subtitle" value="Java 17 Swing (FlatLaf + MigLayout) • jCardSim 3.0.5 (Java Card) • RSA-1024 • Master Key AES-128-CBC (KDF 3 Khe) • EEPROM FBC4 • Firebase Cloud Firestore" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=12;fontColor=#475569;" vertex="1" parent="1">
+          <mxGeometry x="220" y="54" width="1200" height="24" as="geometry"/>
+        </mxCell>
+
+        <!-- SWIMLANE 1: LUỒNG CHỦ THẺ / QUẦY POS -->
+        <mxCell id="lane_pos" value="1. LUỒNG CHỦ THẺ / QUẦY POS (MainFrame)" style="swimlane;whiteSpace=wrap;html=1;startSize=32;fillColor=#EFF6FF;strokeColor=#2563EB;fontColor=#1E3A8A;fontStyle=1;fontSize=13;rounded=1;arcSize=6;" vertex="1" parent="1">
+          <mxGeometry x="30" y="95" width="760" height="520" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="p1" value="Quẹt thẻ&#xa;(Chọn file .eeprom&#xa;hoặc tạo thẻ mới)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#059669;strokeColor=#047857;fontColor=#FFFFFF;fontStyle=1;fontSize=12;" vertex="1" parent="lane_pos">
+          <mxGeometry x="30" y="55" width="150" height="60" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="p2" value="Xác thực Ký số RSA&#xa;khi cắm thẻ&#xa;(Challenge + Cloud Key)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DBEAFE;strokeColor=#1D4ED8;fontColor=#1E3A8A;fontStyle=1;fontSize=11;" vertex="1" parent="lane_pos">
+          <mxGeometry x="220" y="55" width="165" height="60" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="p2_fail" value="Giả mạo (0x6988)&#xa;Tự ngắt kết nối thẻ" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FEF2F2;strokeColor=#DC2626;fontColor=#991B1B;fontStyle=1;fontSize=11;" vertex="1" parent="lane_pos">
+          <mxGeometry x="220" y="145" width="165" height="44" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="p3" value="Nhập mã PIN&#xa;(Mở Khe 1 -> MK vào RAM&#xa;+ Kiểm tra mất thẻ Cloud)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#2563EB;strokeColor=#1D4ED8;fontColor=#FFFFFF;fontStyle=1;fontSize=11;" vertex="1" parent="lane_pos">
+          <mxGeometry x="430" y="55" width="175" height="60" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="p4" value="Lần đầu?&#xa;(123456 / 888888)" style="rhombus;whiteSpace=wrap;html=1;fillColor=#FFFBEB;strokeColor=#D97706;fontColor=#92400E;fontStyle=1;fontSize=11;" vertex="1" parent="lane_pos">
+          <mxGeometry x="625" y="45" width="115" height="80" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="p5" value="Bắt buộc đổi PIN &amp; PUK mới&#xa;(Đổi PUK trước -> Đổi PIN sau&#xa;Bấm Hủy -> resetPinSession)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FEF3C7;strokeColor=#D97706;fontColor=#92400E;fontStyle=1;fontSize=11;" vertex="1" parent="lane_pos">
+          <mxGeometry x="530" y="145" width="210" height="58" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="p6" value="Mở khóa phiên giao dịch POS&#xa;(MỌI thao tác đều tự động Ký số RSA-1024 trước khi gửi APDU)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ECFDF5;strokeColor=#059669;fontColor=#065F46;fontStyle=1;fontSize=11;" vertex="1" parent="lane_pos">
+          <mxGeometry x="30" y="228" width="710" height="42" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="p_t1" value="Tab Chủ thẻ&#xa;• Bấm Đọc từ thẻ -> Bảng 2 cột&#xa;• Sửa hồ sơ + Chọn/Xóa ảnh -> Lưu&#xa;(Nén JPEG 100x100 + Chunk 200B)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#64748B;fontColor=#0F172A;fontSize=11;align=left;spacingLeft=8;" vertex="1" parent="lane_pos">
+          <mxGeometry x="30" y="290" width="225" height="90" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="p_t2" value="Tab Nạp &amp; Dịch vụ / Đổi quà&#xa;• Nạp tiền ví thẻ (ký RSA)&#xa;• Bán dịch vụ -> Tích điểm theo Hạng&#xa;• Đổi quà + Ring Buffer 5 GD" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#64748B;fontColor=#0F172A;fontSize=11;align=left;spacingLeft=8;" vertex="1" parent="lane_pos">
+          <mxGeometry x="272" y="290" width="225" height="90" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="p_t3" value="Tab Đặt sân &amp; Tab Bảo mật&#xa;• Thanh toán &amp; Check-in đơn App&#xa;• Thu tiền sân vãng lai (ô trống)&#xa;• Đổi PIN / Đổi PUK / Mở khóa PUK" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#64748B;fontColor=#0F172A;fontSize=11;align=left;spacingLeft=8;" vertex="1" parent="lane_pos">
+          <mxGeometry x="515" y="290" width="225" height="90" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="p_eject" value="Rút thẻ (onEjectCard) / Khóa thẻ: Lưu atomic FBC4 -&gt; Xóa trắng Master Key &amp; PIN khỏi RAM -&gt; Ẩn toàn bộ dữ liệu trên UI" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F1F5F9;strokeColor=#475569;fontColor=#334155;fontStyle=1;fontSize=11;" vertex="1" parent="lane_pos">
+          <mxGeometry x="30" y="405" width="710" height="40" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="p_note" value="Bảo vệ quyền riêng tư: Trước khi nhập PIN, toàn bộ mã thẻ, tên, ảnh, số dư &amp; lịch sử đều ẩn hoàn toàn. Khung tra cứu thành viên ẩn khỏi POS thường." style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F8FAFC;strokeColor=#CBD5E1;fontColor=#475569;fontSize=11;fontStyle=2;" vertex="1" parent="lane_pos">
+          <mxGeometry x="30" y="460" width="710" height="38" as="geometry"/>
+        </mxCell>
+
+        <!-- POS EDGES -->
+        <mxCell id="ep1" edge="1" parent="lane_pos" source="p1" target="p2" style="edgeStyle=orthogonalEdgeStyle;rounded=0;strokeColor=#1E3A8A;strokeWidth=2;"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="ep2" value="Sai" edge="1" parent="lane_pos" source="p2" target="p2_fail" style="edgeStyle=orthogonalEdgeStyle;rounded=0;strokeColor=#DC2626;strokeWidth=2;fontColor=#DC2626;"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="ep3" value="Hợp lệ" edge="1" parent="lane_pos" source="p2" target="p3" style="edgeStyle=orthogonalEdgeStyle;rounded=0;strokeColor=#059669;strokeWidth=2;fontColor=#065F46;"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="ep4" edge="1" parent="lane_pos" source="p3" target="p4" style="edgeStyle=orthogonalEdgeStyle;rounded=0;strokeColor=#1E3A8A;strokeWidth=2;"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="ep5" value="Có" edge="1" parent="lane_pos" source="p4" target="p5" style="edgeStyle=orthogonalEdgeStyle;rounded=0;strokeColor=#D97706;strokeWidth=2;fontColor=#92400E;"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="ep6" value="Xong" edge="1" parent="lane_pos" source="p5" target="p6" style="edgeStyle=orthogonalEdgeStyle;rounded=0;strokeColor=#059669;strokeWidth=2;fontColor=#065F46;"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="ep7" value="Không" edge="1" parent="lane_pos" source="p4" target="p6" style="edgeStyle=orthogonalEdgeStyle;rounded=0;strokeColor=#059669;strokeWidth=2;fontColor=#065F46;exitX=0;exitY=1;entryX=0.65;entryY=0;"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="ep8" edge="1" parent="lane_pos" source="p6" target="p_t1" style="edgeStyle=orthogonalEdgeStyle;rounded=0;strokeColor=#475569;"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="ep9" edge="1" parent="lane_pos" source="p6" target="p_t2" style="edgeStyle=orthogonalEdgeStyle;rounded=0;strokeColor=#475569;"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="ep10" edge="1" parent="lane_pos" source="p6" target="p_t3" style="edgeStyle=orthogonalEdgeStyle;rounded=0;strokeColor=#475569;"><mxGeometry relative="1" as="geometry"/></mxCell>
+
+        <!-- SWIMLANE 2: LUỒNG QUẢN TRỊ ADMIN -->
+        <mxCell id="lane_admin" value="2. LUỒNG QUẢN TRỊ ADMIN (Đăng nhập mật khẩu: admin123)" style="swimlane;whiteSpace=wrap;html=1;startSize=32;fillColor=#FFFBEB;strokeColor=#D97706;fontColor=#92400E;fontStyle=1;fontSize=13;rounded=1;arcSize=6;" vertex="1" parent="1">
+          <mxGeometry x="820" y="95" width="800" height="240" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="a1" value="Cấp thẻ hàng loạt&#xa;• Sinh mã FC-2026-xxxx&#xa;• PIN 123456 | PUK 888888&#xa;• Gắn cờ đổi PIN/PUK lần đầu" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#D97706;fontColor=#0F172A;fontSize=11;align=left;spacingLeft=8;" vertex="1" parent="lane_admin">
+          <mxGeometry x="20" y="50" width="180" height="82" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="a2" value="Nhấp đúp xem/sửa user&#xa;• Mở Khe 3 Admin Recovery&#xa;• Bảng 11 trường + Ảnh&#xa;• Lưu chip + Sync Cloud" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#D97706;fontColor=#0F172A;fontSize=11;align=left;spacingLeft=8;" vertex="1" parent="lane_admin">
+          <mxGeometry x="215" y="50" width="180" height="82" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="a3" value="Khóa / Mở khóa &amp; Slot 3&#xa;• Khóa/mở hàng loạt&#xa;• Khôi phục khẩn cấp Khe 3&#xa;khi quên cả PIN lẫn PUK" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#D97706;fontColor=#0F172A;fontSize=11;align=left;spacingLeft=8;" vertex="1" parent="lane_admin">
+          <mxGeometry x="410" y="50" width="180" height="82" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="a4" value="Cấp lại thẻ mất &amp; CSV&#xa;• Khóa vĩnh viễn thẻ cũ&#xa;• Giữ nguyên số dư/điểm/hạng&#xa;• Xuất báo cáo CSV UTF-8 BOM" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#D97706;fontColor=#0F172A;fontSize=11;align=left;spacingLeft=8;" vertex="1" parent="lane_admin">
+          <mxGeometry x="605" y="50" width="175" height="82" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="a_search" value="Tra cứu &amp; liên kết thành viên ở Tab Chủ thẻ (chỉ mở khi isAdminMode == true) + Đưa thẻ vào đầu đọc POS (kèm xác thực RSA)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FEF3C7;strokeColor=#B45309;fontColor=#78350F;fontStyle=1;fontSize=11;" vertex="1" parent="lane_admin">
+          <mxGeometry x="20" y="155" width="760" height="44" as="geometry"/>
+        </mxCell>
+
+        <!-- SWIMLANE 3: TẦNG DỊCH VỤ & XỬ LÝ ẢNH + RSA -->
+        <mxCell id="lane_svc" value="3. TẦNG DỊCH VỤ POS (SmartCardService &amp; FirebaseSyncService)" style="swimlane;whiteSpace=wrap;html=1;startSize=32;fillColor=#F0FDF4;strokeColor=#059669;fontColor=#065F46;fontStyle=1;fontSize=13;rounded=1;arcSize=6;" vertex="1" parent="1">
+          <mxGeometry x="820" y="355" width="800" height="260" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="s_rsa" value="Bộ Xác Thực Ký Số RSA-1024&#xa;• authenticateCardOnInsert()&#xa;• verifyOperationSignature()&#xa;• Challenge 16B SecureRandom&#xa;• So khớp cardPublicKey Cloud" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#059669;fontColor=#0F172A;fontSize=11;align=left;spacingLeft=8;" vertex="1" parent="lane_svc">
+          <mxGeometry x="20" y="48" width="240" height="96" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="s_img" value="Pipeline Xử Lý Ảnh (Pure JDK)&#xa;• Square Center-Crop + 100x100 RGB&#xa;• Nén JPEG 0.80 -&gt; 0.22 (&lt;= 6.128B)&#xa;• Fallback 72x72 nếu ảnh chi tiết&#xa;• APDU Chunking 200B/gói (0x25/0x26)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#059669;fontColor=#0F172A;fontSize=11;align=left;spacingLeft=8;" vertex="1" parent="lane_svc">
+          <mxGeometry x="280" y="48" width="245" height="96" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="s_val" value="Validate &amp; Đồng Bộ Cloud&#xa;• SĐT VN: ^(0|+84)[35789]\d{8}$&#xa;• Ngày sinh dd/MM/yyyy STRICT&#xa;• FirebaseSyncService (5 collections)&#xa;• Atomic Save: *.tmp -&gt; .eeprom" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#059669;fontColor=#0F172A;fontSize=11;align=left;spacingLeft=8;" vertex="1" parent="lane_svc">
+          <mxGeometry x="545" y="48" width="235" height="96" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="s_apdu" value="Truyền nhận APDU chuẩn ISO 7816-4 (CLA = 0x80 • 19 lệnh INS: 0x10..0x41) ↔ jCardSim CardSimulator" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#D1FAE5;strokeColor=#047857;fontColor=#065F46;fontStyle=1;fontSize=12;" vertex="1" parent="lane_svc">
+          <mxGeometry x="20" y="168" width="760" height="44" as="geometry"/>
+        </mxCell>
+
+        <!-- SWIMLANE 4: CHIP THẺ THÔNG MINH (JCARDSIM APPLET) -->
+        <mxCell id="lane_chip" value="4. CHIP THẺ THÔNG MINH (FootballMemberApplet — Java Card 3.0.5 / jCardSim)" style="swimlane;whiteSpace=wrap;html=1;startSize=32;fillColor=#F8FAFC;strokeColor=#1E3A8A;fontColor=#0F172A;fontStyle=1;fontSize=13;rounded=1;arcSize=6;" vertex="1" parent="1">
+          <mxGeometry x="30" y="645" width="1060" height="310" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="c_pin" value="Xác thực OwnerPIN&#xa;• PIN (3 lần sai -&gt; Khóa)&#xa;• PUK (5 lần sai -&gt; Khóa PUK)&#xa;• firstLoginFlags (0x01 | 0x02)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#EFF6FF;strokeColor=#2563EB;fontColor=#1E3A8A;fontSize=11;align=left;spacingLeft=8;" vertex="1" parent="lane_chip">
+          <mxGeometry x="20" y="50" width="220" height="92" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="c_kdf" value="KDF Iterated SHA-256 (1.000 vòng)&#xa;+ 3 Khe Bọc Master Key (64B/khe)&#xa;• Khe 1: PIN Slot (mở hàng ngày)&#xa;• Khe 2: PUK Slot (khôi phục quên PIN)&#xa;• Khe 3: Admin Slot (xem/sửa &amp; cứu hộ)&#xa;Mỗi khe: Salt(16)+IV(16)+AES(MK||KCV)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#EEF2FF;strokeColor=#4F46E5;fontColor=#312E81;fontSize=11;align=left;spacingLeft=8;fontStyle=1;" vertex="1" parent="lane_chip">
+          <mxGeometry x="265" y="50" width="280" height="122" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="c_ram" value="sessionMasterKey (RAM)&#xa;TYPE_AES_TRANSIENT_RESET&#xa;Chỉ mở sau verifyPin()&#xa;Tự xóa khi rút / khóa thẻ" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FEF3C7;strokeColor=#D97706;fontColor=#92400E;fontSize=11;fontStyle=1;" vertex="1" parent="lane_chip">
+          <mxGeometry x="570" y="50" width="210" height="92" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="c_aes" value="Mã hóa AES-128-CBC&#xa;• encryptedPersonalInfo (&lt;=224B)&#xa;• encryptedAvatar (&lt;=6.144B)&#xa;• aesIv (16B ngẫu nhiên)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ECFDF5;strokeColor=#059669;fontColor=#065F46;fontSize=11;align=left;spacingLeft=8;" vertex="1" parent="lane_chip">
+          <mxGeometry x="805" y="50" width="235" height="92" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="c_rsa" value="Cặp khóa RSA-1024 nội bộ chip&#xa;• Private Key bí mật tuyệt đối&#xa;• INS_SIGN_CHALLENGE (SHA1withRSA)&#xa;• INS_GET_PUBLIC_KEY (Modulus + Exp)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FCE7F3;strokeColor=#DB2777;fontColor=#831843;fontSize=11;align=left;spacingLeft=8;" vertex="1" parent="lane_chip">
+          <mxGeometry x="20" y="195" width="320" height="88" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="c_fin" value="Ví thẻ, Tích điểm &amp; Ring Buffer&#xa;• balance, loyaltyPoints, totalSpent (4B int)&#xa;• Hạng: Đồng(x1.0) | Bạc(x1.2) | Vàng(x1.5) | VIP(x2.0)&#xa;• Ring Buffer 5 giao dịch gần nhất (65 bytes)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#475569;fontColor=#0F172A;fontSize=11;align=left;spacingLeft=8;" vertex="1" parent="lane_chip">
+          <mxGeometry x="365" y="195" width="335" height="88" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="c_snap" value="Snapshot / Restore EEPROM (FBC4)&#xa;• exportEepromSnapshot() — KHÔNG có MK rõ&#xa;• importEepromSnapshot() — Tương thích FBC1..4&#xa;• Tự nâng cấp thẻ cũ sang 3 Khe khóa" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F1F5F9;strokeColor=#334155;fontColor=#0F172A;fontSize=11;align=left;spacingLeft=8;" vertex="1" parent="lane_chip">
+          <mxGeometry x="725" y="195" width="315" height="88" as="geometry"/>
+        </mxCell>
+
+        <!-- CHIP INTERNAL EDGES -->
+        <mxCell id="ec1" edge="1" parent="lane_chip" source="c_pin" target="c_kdf" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#4F46E5;strokeWidth=2;"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="ec2" edge="1" parent="lane_chip" source="c_kdf" target="c_ram" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#D97706;strokeWidth=2;"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="ec3" edge="1" parent="lane_chip" source="c_ram" target="c_aes" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#059669;strokeWidth=2;"><mxGeometry relative="1" as="geometry"/></mxCell>
+
+        <!-- SWIMLANE 5: LƯU TRỮ 2 TẦNG -->
+        <mxCell id="lane_db" value="5. TẦNG LƯU TRỮ 2 TẦNG (LOCAL + CLOUD)" style="swimlane;whiteSpace=wrap;html=1;startSize=32;fillColor=#FAF5FF;strokeColor=#7C3AED;fontColor=#5B21B6;fontStyle=1;fontSize=13;rounded=1;arcSize=6;" vertex="1" parent="1">
+          <mxGeometry x="1120" y="645" width="500" height="310" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="db_eeprom" value="EEPROM Cục Bộ (data/cards/&lt;cardId&gt;.eeprom)&#xa;• Định dạng nhị phân FBC4 (ghi Atomic .tmp)&#xa;• Lưu 3 Khe bọc MK (192B), bản mã AES hồ sơ &amp; ảnh&#xa;• Lưu PIN/PUK metadata, số dư, điểm, 5 GD, RSA&#xa;• Bền vững khi rút thẻ &amp; khởi động lại app" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=14;fillColor=#EDE9FE;strokeColor=#7C3AED;fontColor=#4C1D95;fontSize=11;align=left;spacingLeft=10;" vertex="1" parent="lane_db">
+          <mxGeometry x="25" y="45" width="450" height="115" as="geometry"/>
+        </mxCell>
+
+        <mxCell id="db_fb" value="Firebase Cloud Firestore (Realtime với App Android)&#xa;• users: hồ sơ, cardId, cardBalance, loyaltyPoints, cardStatus, cardPublicKey&#xa;• bookings: đơn đặt sân, paymentStatus=paid, matchStatus=playing, cardRsaSignature&#xa;• services &amp; rewards: danh mục dịch vụ &amp; quà đổi điểm&#xa;• card_transactions: lịch sử giao dịch kèm chữ ký RSA đã xác minh" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=14;fillColor=#DBEAFE;strokeColor=#2563EB;fontColor=#1E3A8A;fontSize=11;align=left;spacingLeft=10;" vertex="1" parent="lane_db">
+          <mxGeometry x="25" y="175" width="450" height="120" as="geometry"/>
+        </mxCell>
+
+        <!-- CROSS-LANE CONNECTIONS -->
+        <mxCell id="x1" edge="1" parent="1" source="lane_pos" target="lane_svc" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#059669;strokeWidth=2;dashed=0;"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="x2" edge="1" parent="1" source="lane_admin" target="lane_svc" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#D97706;strokeWidth=2;"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="x3" edge="1" parent="1" source="lane_svc" target="lane_chip" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#1E3A8A;strokeWidth=2.5;"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="x4" edge="1" parent="1" source="lane_chip" target="lane_db" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#7C3AED;strokeWidth=2;"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="x5" edge="1" parent="1" source="lane_svc" target="lane_db" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#2563EB;strokeWidth=2;dashed=1;"><mxGeometry relative="1" as="geometry"/></mxCell>
+
+        <!-- FOOTER -->
+        <mxCell id="footer" value="Kiểm thử tự động: FootballMemberAppletTest (JUnit 5 — 15/15 test pass: PIN/PUK, Đổi PIN/PUK lần đầu, AES, KDF 3 Khe, Ảnh Chunking, RSA mọi thao tác &amp; chống giả mạo, Admin &amp; FBC4)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#0F172A;strokeColor=#0F172A;fontColor=#F8FAFC;fontStyle=1;fontSize=12;" vertex="1" parent="1">
+          <mxGeometry x="30" y="980" width="1590" height="40" as="geometry"/>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
