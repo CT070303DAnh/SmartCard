@@ -265,6 +265,75 @@ public class FirebaseSyncService {
         db.collection("users").document(uid).set(updates, SetOptions.merge()).get();
     }
 
+    /**
+     * Doc cau hinh tai khoan ngan hang / QR nhan tien cua Admin tu Firestore:
+     * 1. Uu tien document "app_config/admin_payment" (do Admin cau hinh tren POS).
+     * 2. Fallback doc user co role = "admin" hoac "owner" tu app Android (bankName, bankAccountNumber, displayName, phoneNumber).
+     */
+    public Map<String, String> fetchAdminBankInfoFromCloud() {
+        Map<String, String> result = new HashMap<>();
+        if (!isConnected()) {
+            return result;
+        }
+        try {
+            DocumentSnapshot cfgDoc = db.collection("app_config").document("admin_payment").get().get();
+            if (cfgDoc.exists()) {
+                putIfNotBlank(result, "bankId", cfgDoc.getString("bankId"));
+                putIfNotBlank(result, "bankName", cfgDoc.getString("bankName"));
+                putIfNotBlank(result, "accountNumber", cfgDoc.getString("accountNumber"));
+                putIfNotBlank(result, "accountName", cfgDoc.getString("accountName"));
+                if (result.containsKey("accountNumber")) {
+                    return result;
+                }
+            }
+            // Fallback: lay tu tai khoan admin hoac owner (giong AndroidAdvance Constants.DEFAULT_OWNER_BANK_NAME)
+            for (String role : new String[] { "admin", "owner" }) {
+                List<QueryDocumentSnapshot> docs = db.collection("users")
+                        .whereEqualTo("role", role).limit(1).get().get().getDocuments();
+                if (!docs.isEmpty()) {
+                    DocumentSnapshot d = docs.get(0);
+                    String bankName = safeString(d.getString("bankName"), "MB Bank");
+                    String acc = safeString(d.getString("bankAccountNumber"), "");
+                    if (acc.isEmpty()) {
+                        String phone = safeString(d.getString("phoneNumber"), "");
+                        acc = phone.replaceAll("[^0-9]", "");
+                    }
+                    String name = safeString(d.getString("displayName"), "ADMIN SAN BONG");
+                    if (!acc.isEmpty()) {
+                        result.put("bankName", bankName);
+                        result.put("accountNumber", acc);
+                        result.put("accountName", name);
+                        return result;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return result;
+    }
+
+    /**
+     * Luu cau hinh tai khoan ngan hang QR cua Admin len Firestore ("app_config/admin_payment").
+     */
+    public void saveAdminBankInfoToCloud(String bankId, String bankName, String accountNumber, String accountName) throws Exception {
+        if (!isConnected()) {
+            return;
+        }
+        Map<String, Object> data = new HashMap<>();
+        data.put("bankId", bankId == null ? "MB" : bankId.trim());
+        data.put("bankName", bankName == null ? "MB Bank" : bankName.trim());
+        data.put("accountNumber", accountNumber == null ? "" : accountNumber.trim());
+        data.put("accountName", accountName == null ? "" : accountName.trim());
+        data.put("updatedAt", FieldValue.serverTimestamp());
+        db.collection("app_config").document("admin_payment").set(data, SetOptions.merge()).get();
+    }
+
+    private static void putIfNotBlank(Map<String, String> map, String key, String val) {
+        if (val != null && !val.trim().isEmpty()) {
+            map.put(key, val.trim());
+        }
+    }
+
     private static CardModels.AdminUserCardRow demoUser(String uid, String name, String email, String phone, String dob) {
         CardModels.AdminUserCardRow r = new CardModels.AdminUserCardRow();
         r.uid = uid;

@@ -3,6 +3,7 @@ package com.footballcard.ui;
 import com.footballcard.applet.CardConstants;
 import com.footballcard.card.CardModels;
 import com.footballcard.card.SmartCardService;
+import com.footballcard.card.TopUpQrService;
 import com.footballcard.config.EnvConfig;
 import com.footballcard.firebase.FirebaseSyncService;
 import net.miginfocom.swing.MigLayout;
@@ -17,10 +18,15 @@ import javax.swing.filechooser.FileNameExtensionFilter;
 import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.DefaultTableModel;
 import java.awt.*;
+import java.awt.datatransfer.StringSelection;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
+import java.awt.event.WindowAdapter;
+import java.awt.event.WindowEvent;
+import java.awt.image.BufferedImage;
 import java.io.BufferedWriter;
 import java.io.File;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -33,6 +39,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Giao diện POS quản lý Thẻ Thành Viên Sân Bóng (NetBeans + jCardSim +
@@ -104,6 +113,7 @@ public class MainFrame extends JFrame {
     private JTextField txtTeamName;
 
     // Tab 2: Nạp tiền, dịch vụ & lịch sử giao dịch
+    private final Set<Long> creditedPayOsOrders = ConcurrentHashMap.newKeySet();
     private JTextField txtTopUpAmount;
     private JComboBox<CardModels.ServiceItem> cboServices;
     private JSpinner spnServiceQty;
@@ -150,6 +160,7 @@ public class MainFrame extends JFrame {
     private JButton btnAdminTopUpSelected;
     private JButton btnAdminLockSelected;
     private JButton btnAdminUnlockSelected;
+    private JButton btnAdminQrConfig;
 
     private CardModels.MemberInfo currentMember = new CardModels.MemberInfo();
 
@@ -772,10 +783,10 @@ public class MainFrame extends JFrame {
                 "[grow, fill, sg fin][grow, fill, sg fin]", "[][grow, fill]"));
         root.setBackground(UiTheme.BG_CANVAS);
 
-        // Card nạp tiền
+        // Card nạp tiền (Cách 1: Quét mã QR của Admin)
         JPanel topUpBody = new JPanel(new MigLayout("wrap 2, fill, insets 0, gap 8", "[][grow, fill]", "[][][grow]"));
         topUpBody.setOpaque(false);
-        txtTopUpAmount = UiTheme.textField("500000", "Nhập số tiền cần nạp (VND)");
+        txtTopUpAmount = UiTheme.textField("", "Nhập số tiền cần nạp (VND)");
 
         topUpBody.add(UiTheme.formLabel("Số tiền (VND):"));
         topUpBody.add(txtTopUpAmount, "h 34!");
@@ -789,12 +800,14 @@ public class MainFrame extends JFrame {
             topUpBody.add(b, cc);
         }
 
-        JButton btnTopUp = UiTheme.infoButton("Xác nhận nạp tiền", UiTheme.IconType.WALLET);
+        JButton btnTopUp = UiTheme.primaryButton("Tạo mã QR nạp tiền", UiTheme.IconType.WALLET);
         btnTopUp.addActionListener(e -> onTopUp());
         topUpBody.add(btnTopUp, "span 2, growx, h 38!, aligny bottom, gaptop 6");
 
         UiTheme.RoundedPanel topUpCard = UiTheme.createSectionCard(
-                "Nạp tiền vào ví thẻ", "Cộng tiền trực tiếp vào số dư thẻ thành viên", UiTheme.IconType.WALLET, topUpBody);
+                "Nạp tiền vào ví thẻ (Quét mã QR PayOS)",
+                "Tiền tự động cộng vào thẻ ngay khi ngân hàng Admin xác nhận đã nhận đủ tiền",
+                UiTheme.IconType.WALLET, topUpBody);
 
         // Card thanh toán dịch vụ
         JPanel serviceBody = new JPanel(new MigLayout("wrap 2, fill, insets 0, gap 8", "[][grow, fill]", "[][][grow]"));
@@ -1217,6 +1230,10 @@ public class MainFrame extends JFrame {
         JButton btnLoadToPos = UiTheme.secondaryButton("Đưa vào POS", UiTheme.IconType.CARD);
         btnLoadToPos.addActionListener(e -> onAdminLoadSelectedCardToPos());
 
+        btnAdminQrConfig = UiTheme.secondaryButton("Cấu hình QR / PayOS", UiTheme.IconType.WALLET);
+        btnAdminQrConfig.setToolTipText("Cài đặt tài khoản ngân hàng nhận QR (VietQR) hoặc khóa PayOS cho luồng nạp tiền QR");
+        btnAdminQrConfig.addActionListener(e -> onAdminConfigurePaymentQr());
+
         JButton btnExportCsv = UiTheme.secondaryButton("Xuất CSV", UiTheme.IconType.DOWNLOAD);
         btnExportCsv.addActionListener(e -> onAdminExportCsv());
 
@@ -1242,6 +1259,7 @@ public class MainFrame extends JFrame {
         actionsBody.add(btnAdminReplaceCard, "h 32!, wrap");
 
         actionsBody.add(btnLoadToPos, "span 9, split 4, gapright 6, h 30!");
+        actionsBody.add(btnAdminQrConfig, "gapright 6, h 30!");
         actionsBody.add(btnExportCsv, "gapright 8, h 30!");
         actionsBody.add(prgBatchIssue, "growx, h 28!");
 
@@ -2107,38 +2125,478 @@ public class MainFrame extends JFrame {
         }
     }
 
+    /**
+     * Cách 1: Chủ thẻ nhập số tiền -> gọi PayOS API v2 tạo mã QR thật cho tài khoản ngân hàng Admin
+     * -> tự động đối soát trực tiếp máy chủ PayOS mỗi 3 giây -> CHỈ cộng tiền vào thẻ (ký số RSA-1024)
+     * sau khi ngân hàng xác nhận đã nhận đủ tiền (status == PAID && amountPaid >= amount).
+     * Tuyệt đối KHÔNG cho phép người dùng tự bấm nút xác nhận chuyển tiền (chống gian lận).
+     */
     private void onTopUp() {
         try {
-            int amount = Integer.parseInt(txtTopUpAmount.getText().trim());
-            if (amount <= 0) {
-                showError("Số tiền nạp phải lớn hơn 0!");
+            if (!cardService.isCardInserted()) {
+                showError("Chưa quẹt thẻ thành viên! Hãy bấm 'Quẹt thẻ' ở thanh trên cùng trước.");
+                return;
+            }
+            if (!cardService.isPinVerifiedSession()) {
+                showError("Vui lòng nhập mã PIN xác thực thẻ trước khi tạo mã QR nạp tiền!");
+                return;
+            }
+            int amount = parseVndAmount(txtTopUpAmount.getText());
+            if (amount < TopUpQrService.MIN_PAYOS_AMOUNT_VND) {
+                showError("Số tiền nạp qua mã QR PayOS tối thiểu là "
+                        + vndFormat.format(TopUpQrService.MIN_PAYOS_AMOUNT_VND) + " VND!");
                 return;
             }
             if (!ensureCardNotReportedLostOnCloud()) {
                 return;
             }
-            String holder = (currentMember.fullName == null || currentMember.fullName.isEmpty())
-                    ? "(Thẻ hiện tại)" : currentMember.fullName;
-            int confirm = JOptionPane.showConfirmDialog(this,
-                    String.format("Xác nhận NẠP TIỀN vào thẻ?\n- Chủ thẻ: %s\n- Số tiền nạp: %s VND",
-                            holder, vndFormat.format(amount)),
-                    "Xác nhận nạp tiền", JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE);
-            if (confirm != JOptionPane.YES_OPTION) return;
 
-            cardService.topUp(amount);
-            syncCardStateToFirebase(false);
-            firebaseService.recordCardTransaction(
-                    currentMember.firebaseUid, currentMember.cardId,
-                    "topup", amount, 0, "Nạp tiền tại quầy POS", "",
-                    cardService.getLastVerifiedSignatureBase64());
-            refreshCardSummary();
-            syncAdminRowFromCurrentCard();
-            JOptionPane.showMessageDialog(this, "Nạp thành công " + vndFormat.format(amount) + " VND vào thẻ!");
+            TopUpQrService.AdminPaymentConfig cfg = TopUpQrService.loadConfig(
+                    firebaseService.fetchAdminBankInfoFromCloud());
+            if (!cfg.hasPayOsCredentials()) {
+                showError("Chưa cấu hình đầy đủ 3 khóa PayOS trong file môi trường (.env)!\n\n"
+                        + "Để đảm bảo an toàn (chỉ cộng tiền sau khi ngân hàng Admin thực nhận tiền), "
+                        + "chức năng nạp tiền bằng mã QR yêu cầu cấu hình:\n"
+                        + "- PAYOS_CLIENT_ID\n- PAYOS_API_KEY\n- PAYOS_CHECKSUM_KEY\n\n"
+                        + "File .env: " + EnvConfig.getActiveEnvFilePath().toAbsolutePath() + "\n"
+                        + "Hoặc vui lòng nhờ Admin nạp tiền trực tiếp ở Tab Quản trị.");
+                return;
+            }
+
+            String cardId = (currentMember.cardId != null && !currentMember.cardId.trim().isEmpty())
+                    ? currentMember.cardId.trim()
+                    : safeFieldValue(cardService.getCardId(), "CARD");
+
+            setCursor(Cursor.getPredefinedCursor(Cursor.WAIT_CURSOR));
+            new SwingWorker<TopUpQrService.TopUpQrSession, Void>() {
+                @Override
+                protected TopUpQrService.TopUpQrSession doInBackground() throws Exception {
+                    return TopUpQrService.createVerifiedPayOsSession(cfg, cardId, amount);
+                }
+
+                @Override
+                protected void done() {
+                    setCursor(Cursor.getDefaultCursor());
+                    try {
+                        TopUpQrService.TopUpQrSession session = get();
+                        JDialog qrDialog = createTopUpQrDialog(amount, session, cfg);
+                        qrDialog.setVisible(true);
+                    } catch (java.util.concurrent.ExecutionException ee) {
+                        Throwable cause = ee.getCause() != null ? ee.getCause() : ee;
+                        showError(cause.getMessage());
+                    } catch (Exception ex) {
+                        showError(ex.getMessage());
+                    }
+                }
+            }.execute();
         } catch (NumberFormatException nfe) {
-            showError("Vui lòng nhập số tiền hợp lệ!");
+            showError("Vui lòng nhập số tiền nạp hợp lệ (VND)!");
         } catch (Exception ex) {
             showError(ex.getMessage());
         }
+    }
+
+    private JDialog createTopUpQrDialog(
+            int amount, TopUpQrService.TopUpQrSession session, TopUpQrService.AdminPaymentConfig cfg) {
+        JDialog dlg = new JDialog(this, "Quét mã QR PayOS để nạp tiền vào thẻ", true);
+        dlg.setSize(810, 550);
+        dlg.setMinimumSize(new Dimension(750, 510));
+        dlg.setLocationRelativeTo(this);
+        dlg.getContentPane().setBackground(UiTheme.BG_CANVAS);
+
+        final AtomicBoolean completed = new AtomicBoolean(false);
+        final AtomicBoolean cancelledOnServer = new AtomicBoolean(false);
+        final AtomicBoolean pollingInFlight = new AtomicBoolean(false);
+        final Timer[] timers = new Timer[2]; // [0] = countdownTimer, [1] = payosPollTimer
+
+        JPanel outer = new JPanel(new MigLayout("fill, insets 14", "[grow, fill]", "[grow, fill]"));
+        outer.setBackground(UiTheme.BG_CANVAS);
+
+        JPanel body = new JPanel(new MigLayout("fill, insets 4 0 0 0, gap 16 10", "[280!, fill][grow, fill, 0::]", "[grow, fill][]"));
+        body.setOpaque(false);
+
+        // ===== CỘT TRÁI: KHUNG MÃ QR THẬT TỪ PAYOS + ĐẾM NGƯỢC 15 PHÚT =====
+        JPanel leftCol = new JPanel(new MigLayout("wrap 1, fillx, insets 0, gapy 10", "[grow, center]"));
+        leftCol.setOpaque(false);
+
+        UiTheme.RoundedPanel qrFrame = new UiTheme.RoundedPanel(
+                new MigLayout("fill, insets 10", "[center]", "[center]"),
+                14, Color.WHITE, UiTheme.BORDER_STRONG);
+        JLabel lblQrImage = new JLabel("Đang tải mã QR PayOS...", SwingConstants.CENTER);
+        lblQrImage.setFont(UiTheme.uiFont(Font.BOLD, 12));
+        lblQrImage.setForeground(UiTheme.TEXT_MUTED);
+        lblQrImage.setPreferredSize(new Dimension(248, 248));
+        qrFrame.add(lblQrImage, "w 248!, h 248!");
+
+        UiTheme.StatusPill modePill = new UiTheme.StatusPill(
+                "PayOS Live • Đối soát ngân hàng", UiTheme.EMERALD_BG, UiTheme.EMERALD, UiTheme.EMERALD_TEXT);
+
+        JLabel lblCountdown = new JLabel("Hiệu lực mã QR: 15:00", SwingConstants.CENTER);
+        lblCountdown.setFont(UiTheme.uiFont(Font.BOLD, 12));
+        lblCountdown.setForeground(UiTheme.TEXT_SECONDARY);
+
+        leftCol.add(qrFrame, "w 270!, h 270!");
+        leftCol.add(modePill);
+        leftCol.add(lblCountdown, "growx");
+
+        // Tải ảnh QR quét được từ chuỗi EMVCo qrCode do PayOS trả về (tuyệt đối không dùng ảnh QR giả)
+        new SwingWorker<BufferedImage, Void>() {
+            @Override
+            protected BufferedImage doInBackground() {
+                return TopUpQrService.fetchScannablePayOsQrImage(session, 248);
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    BufferedImage fetched = get();
+                    if (fetched != null) {
+                        Image scaled = fetched.getScaledInstance(248, 248, Image.SCALE_SMOOTH);
+                        lblQrImage.setText(null);
+                        lblQrImage.setIcon(new ImageIcon(scaled));
+                    } else {
+                        lblQrImage.setText("<html><div style='text-align:center;width:210px'>Không tải được ảnh QR.<br/>Vui lòng chuyển khoản theo STK bên phải hoặc bấm 'Mở trang PayOS'.</div></html>");
+                    }
+                } catch (Exception ignored) {
+                    lblQrImage.setText("<html><div style='text-align:center;width:210px'>Không tải được ảnh QR.<br/>Hãy bấm 'Mở trang PayOS'.</div></html>");
+                }
+            }
+        }.execute();
+
+        // ===== CỘT PHẢI: THÔNG TIN CHUYỂN KHOẢN PAYOS & TRẠNG THÁI ĐỐI SOÁT NGÂN HÀNG =====
+        JPanel rightCol = new JPanel(new MigLayout("wrap 1, fill, insets 0, gapy 10", "[grow, fill]", "[][][grow]"));
+        rightCol.setOpaque(false);
+
+        String holderName = safeFieldValue(currentMember.fullName, "Chủ thẻ thành viên");
+        String holderCardId = safeFieldValue(currentMember.cardId, "");
+        String holderLine = holderCardId.isEmpty() ? holderName : (holderName + " (" + holderCardId + ")");
+
+        UiTheme.RoundedPanel infoBox = new UiTheme.RoundedPanel(
+                new MigLayout("wrap 2, fillx, insets 12 16 12 16, gap 10 8", "[124!, right][grow, fill]"),
+                12, UiTheme.BG_SUBTLE, UiTheme.BORDER_SUBTLE);
+
+        JLabel lblHolderVal = new JLabel(holderLine);
+        lblHolderVal.setFont(UiTheme.uiFont(Font.BOLD, 13));
+        lblHolderVal.setForeground(UiTheme.BRAND_NAVY);
+
+        JLabel lblAmountVal = new JLabel(vndFormat.format(amount) + " VND");
+        lblAmountVal.setFont(UiTheme.uiFont(Font.BOLD, 18));
+        lblAmountVal.setForeground(UiTheme.EMERALD_TEXT);
+
+        JLabel lblBankVal = new JLabel(session.bankName + " (" + session.bankId + ")");
+        lblBankVal.setFont(UiTheme.uiFont(Font.BOLD, 13));
+        lblBankVal.setForeground(UiTheme.TEXT_PRIMARY);
+
+        JLabel lblAccNumVal = new JLabel(session.accountNumber);
+        lblAccNumVal.setFont(UiTheme.monoFont(Font.BOLD, 14));
+        lblAccNumVal.setForeground(UiTheme.BRAND_NAVY);
+        JButton btnCopyAcc = UiTheme.quickChipButton("Sao chép");
+        btnCopyAcc.addActionListener(e -> copyToClipboard(session.accountNumber, btnCopyAcc));
+
+        JLabel lblAccNameVal = new JLabel(session.accountName);
+        lblAccNameVal.setFont(UiTheme.uiFont(Font.BOLD, 13));
+        lblAccNameVal.setForeground(UiTheme.TEXT_PRIMARY);
+
+        JLabel lblDescVal = new JLabel(session.description);
+        lblDescVal.setFont(UiTheme.monoFont(Font.BOLD, 13));
+        lblDescVal.setForeground(UiTheme.BLUE_TEXT);
+        JButton btnCopyDesc = UiTheme.quickChipButton("Sao chép");
+        btnCopyDesc.addActionListener(e -> copyToClipboard(session.description, btnCopyDesc));
+
+        JLabel lblOrderCodeVal = new JLabel("#" + session.orderCode);
+        lblOrderCodeVal.setFont(UiTheme.monoFont(Font.PLAIN, 12));
+        lblOrderCodeVal.setForeground(UiTheme.TEXT_MUTED);
+
+        infoBox.add(UiTheme.formLabel("Chủ thẻ nạp:"));
+        infoBox.add(lblHolderVal, "growx");
+
+        infoBox.add(UiTheme.formLabel("Số tiền nạp:"));
+        infoBox.add(lblAmountVal, "growx");
+
+        infoBox.add(UiTheme.formLabel("Ngân hàng nhận:"));
+        infoBox.add(lblBankVal, "growx");
+
+        infoBox.add(UiTheme.formLabel("Số tài khoản:"));
+        JPanel accRow = new JPanel(new MigLayout("insets 0, fillx, gap 8", "[grow, fill][]"));
+        accRow.setOpaque(false);
+        accRow.add(lblAccNumVal);
+        accRow.add(btnCopyAcc, "h 26!");
+        infoBox.add(accRow, "growx");
+
+        infoBox.add(UiTheme.formLabel("Chủ tài khoản:"));
+        infoBox.add(lblAccNameVal, "growx");
+
+        infoBox.add(UiTheme.formLabel("Nội dung CK:"));
+        JPanel descRow = new JPanel(new MigLayout("insets 0, fillx, gap 8", "[grow, fill][]"));
+        descRow.setOpaque(false);
+        descRow.add(lblDescVal);
+        descRow.add(btnCopyDesc, "h 26!");
+        infoBox.add(descRow, "growx");
+
+        infoBox.add(UiTheme.formLabel("Mã đơn PayOS:"));
+        infoBox.add(lblOrderCodeVal, "growx");
+
+        // Banner trạng thái đối soát ngân hàng theo thời gian thực (KHÔNG có nút tự xác nhận)
+        UiTheme.RoundedPanel statusBanner = new UiTheme.RoundedPanel(
+                new MigLayout("wrap 1, fillx, insets 10 12 10 12, gapy 3", "[grow, fill, 0::]"),
+                10, UiTheme.EMERALD_BG, UiTheme.BORDER_SUBTLE);
+        JLabel lblStatusTitle = new JLabel("Đang chờ ngân hàng Admin xác nhận nhận tiền...");
+        lblStatusTitle.setFont(UiTheme.uiFont(Font.BOLD, 12));
+        lblStatusTitle.setForeground(UiTheme.EMERALD_TEXT);
+
+        JLabel lblStatusSub1 = new JLabel("Tự động đối soát PayOS mỗi 3 giây — không cần bấm xác nhận.");
+        lblStatusSub1.setFont(UiTheme.uiFont(Font.PLAIN, 11));
+        lblStatusSub1.setForeground(UiTheme.TEXT_SECONDARY);
+
+        JLabel lblStatusSub2 = new JLabel("Tiền chỉ cộng vào thẻ sau khi ngân hàng thực nhận đủ số tiền.");
+        lblStatusSub2.setFont(UiTheme.uiFont(Font.PLAIN, 11));
+        lblStatusSub2.setForeground(UiTheme.TEXT_SECONDARY);
+
+        JLabel lblLastCheck = new JLabel("Trạng thái: Chờ chuyển khoản (PENDING)");
+        lblLastCheck.setFont(UiTheme.monoFont(Font.BOLD, 11));
+        lblLastCheck.setForeground(UiTheme.BLUE_TEXT);
+
+        statusBanner.add(lblStatusTitle, "growx");
+        statusBanner.add(lblStatusSub1, "growx");
+        statusBanner.add(lblStatusSub2, "growx");
+        statusBanner.add(lblLastCheck, "growx, gaptop 2");
+
+        rightCol.add(infoBox, "growx");
+        rightCol.add(statusBanner, "growx, aligny top");
+
+        // Thanh nút cuối hộp thoại — CHỈ giữ các nút an toàn, TUYỆT ĐỐI KHÔNG có nút người dùng tự bấm cộng tiền
+        JButton btnCheckNow = UiTheme.infoButton("Kiểm tra giao dịch", UiTheme.IconType.REFRESH);
+        JButton btnOpenCheckout = UiTheme.secondaryButton("Mở trang PayOS", UiTheme.IconType.CLOUD);
+        btnOpenCheckout.setEnabled(session.checkoutUrl != null && !session.checkoutUrl.trim().isEmpty());
+        JButton btnCancel = UiTheme.secondaryButton("Hủy giao dịch", null);
+
+        Runnable stopTimers = () -> {
+            if (timers[0] != null) timers[0].stop();
+            if (timers[1] != null) timers[1].stop();
+        };
+
+        Runnable cancelPendingOnPayOsAsync = () -> {
+            if (!completed.get() && cancelledOnServer.compareAndSet(false, true)) {
+                new SwingWorker<Void, Void>() {
+                    @Override
+                    protected Void doInBackground() {
+                        TopUpQrService.cancelPayOsOrder(cfg, session.orderCode, "Nguoi dung huy giao dich nap the");
+                        return null;
+                    }
+                }.execute();
+            }
+        };
+
+        Runnable pollPayOsOnce = () -> {
+            if (completed.get() || !pollingInFlight.compareAndSet(false, true)) {
+                return;
+            }
+            new SwingWorker<TopUpQrService.PaymentVerificationResult, Void>() {
+                @Override
+                protected TopUpQrService.PaymentVerificationResult doInBackground() {
+                    return TopUpQrService.verifyPayOsPayment(cfg, session.orderCode);
+                }
+
+                @Override
+                protected void done() {
+                    pollingInFlight.set(false);
+                    if (completed.get()) {
+                        return;
+                    }
+                    String nowStr = RSA_TIME_FMT.format(Instant.now());
+                    try {
+                        TopUpQrService.PaymentVerificationResult res = get();
+                        if (res != null && res.isBankConfirmedPaid(session.orderCode, amount)) {
+                            // CHỈ cộng tiền khi PayOS xác nhận PAID + khớp orderCode + amountPaid >= amount + remaining == 0
+                            if (completed.compareAndSet(false, true)) {
+                                stopTimers.run();
+                                lblStatusTitle.setText("Ngân hàng Admin đã nhận đủ tiền! Đang cộng tiền vào thẻ...");
+                                lblStatusTitle.setForeground(UiTheme.EMERALD_TEXT);
+                                lblLastCheck.setText("[" + nowStr + "] ĐÃ THANH TOÁN (PAID • " + vndFormat.format(res.amountPaid) + " VND)");
+                                completeUserQrTopUp(dlg, amount, session, res);
+                            }
+                        } else if (res != null && ("CANCELLED".equalsIgnoreCase(res.status) || "EXPIRED".equalsIgnoreCase(res.status))) {
+                            stopTimers.run();
+                            lblStatusTitle.setText("Giao dịch PayOS đã bị hủy hoặc hết hạn (" + res.status + ").");
+                            lblStatusTitle.setForeground(UiTheme.RED_TEXT);
+                            lblLastCheck.setText("[" + nowStr + "] Trạng thái PayOS: " + res.status);
+                            btnCheckNow.setEnabled(false);
+                            btnOpenCheckout.setEnabled(false);
+                        } else if (res != null && res.amountPaid > 0 && res.amountPaid < amount) {
+                            lblStatusTitle.setText("Chưa đủ số tiền yêu cầu — vui lòng chuyển tiếp phần còn thiếu!");
+                            lblStatusTitle.setForeground(UiTheme.AMBER_TEXT);
+                            lblLastCheck.setText("[" + nowStr + "] Đã nhận: " + vndFormat.format(res.amountPaid)
+                                    + " / " + vndFormat.format(amount) + " VND (Còn thiếu: "
+                                    + vndFormat.format(Math.max(0, amount - res.amountPaid)) + " VND)");
+                        } else {
+                            String st = (res == null || res.status == null || res.status.isEmpty()) ? "UNKNOWN" : res.status;
+                            lblLastCheck.setText("[" + nowStr + "] Chưa nhận được tiền (Trạng thái PayOS: " + st + ")");
+                        }
+                    } catch (Exception ex) {
+                        lblLastCheck.setText("[" + nowStr + "] Đang thử kết nối lại PayOS...");
+                    }
+                }
+            }.execute();
+        };
+
+        btnCheckNow.addActionListener(e -> {
+            lblLastCheck.setText("Đang kiểm tra trạng thái đơn #" + session.orderCode + " từ máy chủ PayOS...");
+            pollPayOsOnce.run();
+        });
+
+        btnOpenCheckout.addActionListener(e -> {
+            try {
+                if (Desktop.isDesktopSupported() && session.checkoutUrl != null && !session.checkoutUrl.trim().isEmpty()) {
+                    Desktop.getDesktop().browse(URI.create(session.checkoutUrl.trim()));
+                }
+            } catch (Exception ex) {
+                showError("Không thể mở trình duyệt: " + ex.getMessage());
+            }
+        });
+
+        btnCancel.addActionListener(e -> {
+            stopTimers.run();
+            cancelPendingOnPayOsAsync.run();
+            dlg.dispose();
+        });
+
+        // Bộ đếm ngược 15 phút (giống ONLINE_HOLD_MINUTES = 15 bên AndroidAdvance)
+        timers[0] = new Timer(1000, e -> {
+            long remainMs = session.expiresAtMs - System.currentTimeMillis();
+            if (remainMs <= 0) {
+                stopTimers.run();
+                cancelPendingOnPayOsAsync.run();
+                lblCountdown.setText("Mã QR đã hết hạn (15:00)");
+                lblCountdown.setForeground(UiTheme.RED_TEXT);
+                lblStatusTitle.setText("Mã QR đã hết hiệu lực — vui lòng đóng và tạo mã mới.");
+                lblStatusTitle.setForeground(UiTheme.RED_TEXT);
+                btnCheckNow.setEnabled(false);
+                btnOpenCheckout.setEnabled(false);
+            } else {
+                long totalSec = remainMs / 1000L;
+                long mins = totalSec / 60L;
+                long secs = totalSec % 60L;
+                lblCountdown.setText(String.format("Hiệu lực mã QR: %02d:%02d", mins, secs));
+                if (totalSec <= 60) {
+                    lblCountdown.setForeground(UiTheme.RED_TEXT);
+                }
+            }
+        });
+        timers[0].start();
+
+        // Tự động đối soát PayOS mỗi 3 giây (chỉ tự cộng tiền khi ngân hàng thực nhận)
+        timers[1] = new Timer(3000, e -> pollPayOsOnce.run());
+        timers[1].start();
+
+        dlg.addWindowListener(new WindowAdapter() {
+            @Override
+            public void windowClosing(WindowEvent e) {
+                stopTimers.run();
+                cancelPendingOnPayOsAsync.run();
+            }
+
+            @Override
+            public void windowClosed(WindowEvent e) {
+                stopTimers.run();
+                cancelPendingOnPayOsAsync.run();
+            }
+        });
+
+        body.add(leftCol, "aligny top");
+        body.add(rightCol, "grow, wrap");
+        body.add(btnCheckNow, "span 2, split 3, alignx right, gaptop 6, gapright 8, h 38!");
+        body.add(btnOpenCheckout, "gapright 8, h 38!");
+        body.add(btnCancel, "h 38!");
+
+        UiTheme.RoundedPanel card = UiTheme.createSectionCard(
+                "Quét mã QR PayOS nạp tiền vào ví thẻ",
+                "Chỉ tự động cộng tiền sau khi ngân hàng Admin xác nhận đã nhận đủ tiền • Bảo vệ ký số RSA-1024",
+                UiTheme.IconType.WALLET, body);
+
+        outer.add(card, "grow");
+        dlg.setContentPane(outer);
+        return dlg;
+    }
+
+    private void completeUserQrTopUp(
+            JDialog qrDialog, int amount, TopUpQrService.TopUpQrSession session,
+            TopUpQrService.PaymentVerificationResult verification) {
+        // Kiểm tra kép chống cộng tiền không hợp lệ hoặc cộng lặp cùng 1 đơn PayOS
+        if (verification == null || !verification.isBankConfirmedPaid(session.orderCode, amount)) {
+            showError("Giao dịch chưa được ngân hàng xác nhận thanh toán thành công!");
+            return;
+        }
+        if (!creditedPayOsOrders.add(session.orderCode)) {
+            return;
+        }
+        try {
+            cardService.topUp(amount);
+            syncCardStateToFirebase(false);
+            String effectiveCardId = safeFieldValue(currentMember.cardId, "");
+            if (effectiveCardId.isEmpty()) {
+                try {
+                    effectiveCardId = safeFieldValue(cardService.getCardId(), "");
+                } catch (Exception ignored) {
+                }
+            }
+            String txRef = (verification.transactionRef != null && !verification.transactionRef.isEmpty())
+                    ? (" | Ref NH: " + verification.transactionRef)
+                    : "";
+            firebaseService.recordCardTransaction(
+                    currentMember.firebaseUid, effectiveCardId,
+                    "topup", amount, 0,
+                    "Nạp tiền QR PayOS #" + session.orderCode + " (" + session.description + ")" + txRef, "",
+                    cardService.getLastVerifiedSignatureBase64());
+            refreshCardSummary();
+            syncAdminRowFromCurrentCard();
+            txtTopUpAmount.setText("");
+
+            CardModels.CardSummary s = cardService.getSummary();
+            if (qrDialog != null) {
+                qrDialog.dispose();
+            }
+            JOptionPane.showMessageDialog(this, String.format(
+                    "NGÂN HÀNG ĐÃ NHẬN TIỀN — NẠP THẺ THÀNH CÔNG!\n"
+                            + "- Số tiền đã nhận: +%s VND\n"
+                            + "- Mã đơn PayOS: #%d\n"
+                            + "%s"
+                            + "- Số dư ví thẻ mới: %s VND",
+                    vndFormat.format(amount),
+                    session.orderCode,
+                    (verification.transactionRef != null && !verification.transactionRef.isEmpty())
+                            ? ("- Mã giao dịch ngân hàng: " + verification.transactionRef + "\n")
+                            : "",
+                    vndFormat.format(s.balance)),
+                    "Nạp tiền thành công", JOptionPane.INFORMATION_MESSAGE);
+        } catch (Exception ex) {
+            creditedPayOsOrders.remove(session.orderCode);
+            showError("Đã nhận tiền PayOS nhưng lỗi khi ghi vào thẻ: " + ex.getMessage());
+        }
+    }
+
+    private static void copyToClipboard(String text, JButton triggerBtn) {
+        try {
+            Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(text), null);
+            if (triggerBtn != null) {
+                String old = triggerBtn.getText();
+                triggerBtn.setText("Đã chép");
+                Timer reset = new Timer(1200, e -> triggerBtn.setText(old));
+                reset.setRepeats(false);
+                reset.start();
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static int parseVndAmount(String raw) {
+        if (raw == null) {
+            throw new NumberFormatException("empty");
+        }
+        String cleaned = raw.trim().replace(".", "").replace(",", "").replace(" ", "");
+        if (cleaned.isEmpty()) {
+            throw new NumberFormatException("empty");
+        }
+        return Integer.parseInt(cleaned);
     }
 
     private void onPayService() {
@@ -2880,6 +3338,126 @@ public class MainFrame extends JFrame {
         dlg.setVisible(true);
     }
 
+    private void onAdminConfigurePaymentQr() {
+        if (!isAdminMode) {
+            return;
+        }
+        TopUpQrService.AdminPaymentConfig cfg = TopUpQrService.loadConfig(
+                firebaseService.fetchAdminBankInfoFromCloud());
+
+        JDialog dlg = new JDialog(this, "Cấu hình mã QR nhận tiền của Admin (VietQR / PayOS)", true);
+        dlg.setSize(580, 470);
+        dlg.setMinimumSize(new Dimension(540, 440));
+        dlg.setLocationRelativeTo(this);
+        dlg.getContentPane().setBackground(UiTheme.BG_CANVAS);
+
+        JPanel outer = new JPanel(new MigLayout("fill, insets 14", "[grow, fill]", "[grow, fill]"));
+        outer.setBackground(UiTheme.BG_CANVAS);
+
+        JPanel form = new JPanel(new MigLayout("wrap 2, fillx, insets 4 0 0 0, gap 10 10", "[155!, right][grow, fill]"));
+        form.setOpaque(false);
+
+        JComboBox<String> cboBank = new JComboBox<>();
+        cboBank.setFont(UiTheme.uiFont(Font.PLAIN, 13));
+        int selectedIdx = 0;
+        int idx = 0;
+        for (Map.Entry<String, String> entry : TopUpQrService.SUPPORTED_BANKS.entrySet()) {
+            cboBank.addItem(entry.getKey() + " — " + entry.getValue());
+            if (entry.getKey().equalsIgnoreCase(cfg.bankId)) {
+                selectedIdx = idx;
+            }
+            idx++;
+        }
+        cboBank.setSelectedIndex(selectedIdx);
+
+        JTextField tfAccNo = UiTheme.textField(cfg.accountNumber, "VD: 0912345678");
+        JTextField tfAccName = UiTheme.textField(cfg.accountName, "VD: NGUYEN VAN ADMIN");
+
+        JLabel lblPayOsHeader = new JLabel("Khóa PayOS Live (Bắt buộc cho nạp tiền QR đối soát ngân hàng tự động)");
+        lblPayOsHeader.setFont(UiTheme.uiFont(Font.BOLD, 12));
+        lblPayOsHeader.setForeground(UiTheme.BRAND_NAVY);
+
+        JTextField tfClientId = UiTheme.textField(cfg.payosClientId, "PAYOS_CLIENT_ID từ my.payos.vn");
+        JPasswordField pfApiKey = UiTheme.passwordField(cfg.payosApiKey, "PAYOS_API_KEY từ my.payos.vn");
+        JPasswordField pfChecksum = UiTheme.passwordField(cfg.payosChecksumKey, "PAYOS_CHECKSUM_KEY từ my.payos.vn");
+
+        JLabel lblHint = new JLabel("Khóa PayOS được đọc & lưu trực tiếp tại file .env (không đẩy lên Firestore); STK đồng bộ Firestore.");
+        lblHint.setFont(UiTheme.uiFont(Font.PLAIN, 11));
+        lblHint.setForeground(UiTheme.TEXT_MUTED);
+
+        form.add(UiTheme.formLabel("Ngân hàng Admin:"));
+        form.add(cboBank, "h 34!");
+        form.add(UiTheme.formLabel("Số tài khoản:"));
+        form.add(tfAccNo, "h 34!");
+        form.add(UiTheme.formLabel("Tên chủ tài khoản:"));
+        form.add(tfAccName, "h 34!");
+
+        form.add(new JSeparator(), "span 2, growx, gaptop 6, gapbottom 4");
+        form.add(lblPayOsHeader, "span 2, growx");
+
+        form.add(UiTheme.formLabel("PayOS Client ID:"));
+        form.add(tfClientId, "h 34!");
+        form.add(UiTheme.formLabel("PayOS API Key:"));
+        form.add(pfApiKey, "h 34!");
+        form.add(UiTheme.formLabel("PayOS Checksum Key:"));
+        form.add(pfChecksum, "h 34!");
+        form.add(lblHint, "span 2, growx, gaptop 4");
+
+        JButton btnSave = UiTheme.primaryButton("Lưu cấu hình QR", UiTheme.IconType.SAVE);
+        JButton btnClose = UiTheme.secondaryButton("Đóng", null);
+
+        btnSave.addActionListener(e -> {
+            String accNo = tfAccNo.getText().trim();
+            String accName = tfAccName.getText().trim();
+            if (accNo.isEmpty() || accName.isEmpty()) {
+                JOptionPane.showMessageDialog(dlg, "Vui lòng nhập đầy đủ Số tài khoản và Tên chủ tài khoản Admin!",
+                        "Thông báo", JOptionPane.ERROR_MESSAGE);
+                return;
+            }
+            String bankSelection = String.valueOf(cboBank.getSelectedItem());
+            String[] parts = bankSelection.split("—", 2);
+            String bankId = parts[0].trim();
+            String bankName = parts.length > 1 ? parts[1].trim() : TopUpQrService.SUPPORTED_BANKS.getOrDefault(bankId, "MB Bank");
+
+            TopUpQrService.AdminPaymentConfig next = new TopUpQrService.AdminPaymentConfig();
+            next.bankId = bankId;
+            next.bankName = bankName;
+            next.accountNumber = accNo;
+            next.accountName = accName;
+            next.payosClientId = tfClientId.getText().trim();
+            next.payosApiKey = new String(pfApiKey.getPassword()).trim();
+            next.payosChecksumKey = new String(pfChecksum.getPassword()).trim();
+
+            try {
+                TopUpQrService.saveLocalConfig(next);
+                if (firebaseService.isConnected()) {
+                    firebaseService.saveAdminBankInfoToCloud(bankId, bankName, accNo, accName);
+                }
+                dlg.dispose();
+                JOptionPane.showMessageDialog(this,
+                        "Đã lưu cấu hình mã QR & PayOS thành công!\n- Ngân hàng: "
+                                + bankName + " (" + bankId + ")\n- Số TK: " + accNo
+                                + "\n- Chế độ: " + (next.hasPayOsCredentials() ? "PayOS Live (Tự động)" : "VietQR Admin")
+                                + "\n- File môi trường (.env): " + EnvConfig.getActiveEnvFilePath().toAbsolutePath(),
+                        "Lưu thành công", JOptionPane.INFORMATION_MESSAGE);
+            } catch (Exception ex) {
+                JOptionPane.showMessageDialog(dlg, "Không thể lưu cấu hình: " + ex.getMessage(),
+                        "Thông báo", JOptionPane.ERROR_MESSAGE);
+            }
+        });
+        btnClose.addActionListener(e -> dlg.dispose());
+
+        form.add(btnSave, "span 2, split 2, alignx right, gaptop 10, gapright 8, h 36!");
+        form.add(btnClose, "h 36!");
+
+        UiTheme.RoundedPanel card = UiTheme.createSectionCard(
+                "Tài khoản ngân hàng & PayOS của Admin",
+                "Mã QR này sẽ hiển thị khi thành viên nạp tiền ở tab Nạp & Dịch vụ",
+                UiTheme.IconType.WALLET, form);
+        outer.add(card, "grow");
+        dlg.setContentPane(outer);
+        dlg.setVisible(true);
+    }
 
     private void openAdminMemberDetailDialog(CardModels.AdminUserCardRow row) {
         if (!isAdminMode || row == null) {
@@ -3805,6 +4383,7 @@ public class MainFrame extends JFrame {
         if (btnAdminLockSelected != null) btnAdminLockSelected.setEnabled(enabled);
         if (btnAdminUnlockSelected != null) btnAdminUnlockSelected.setEnabled(enabled);
         if (btnAdminReplaceCard != null) btnAdminReplaceCard.setEnabled(enabled);
+        if (btnAdminQrConfig != null) btnAdminQrConfig.setEnabled(enabled);
     }
 
     private static int extractTrailingNumber(String cardId) {
