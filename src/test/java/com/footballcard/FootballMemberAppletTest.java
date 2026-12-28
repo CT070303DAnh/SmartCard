@@ -682,4 +682,177 @@ public class FootballMemberAppletTest {
             Files.deleteIfExists(tempFile);
         }
     }
+
+    @Test
+    void testAdminDirectTopUpViaSlot3AndQrSessionGeneration() throws Exception {
+        Path tempFile = Files.createTempFile("footballcard-admin-topup-", ".eeprom");
+        Files.deleteIfExists(tempFile);
+        try {
+            // 1. Phat hanh the cho thanh vien voi PIN 123456 va so du ban dau 200.000 VND
+            SmartCardService svc = new SmartCardService();
+            svc.setStoragePath(tempFile);
+            svc.insertNewSimulatedCard();
+            svc.verifyPin("123456");
+            CardModels.MemberInfo origInfo = new CardModels.MemberInfo(
+                    "FC-2026-0999", "uid_topup", "Nguyen Van Nap", "0987654321", "01/05/1998", "FC TopUp");
+            svc.savePersonalInfo(origInfo);
+
+            BufferedImage img = new BufferedImage(80, 80, BufferedImage.TYPE_INT_RGB);
+            Graphics2D g2 = img.createGraphics();
+            g2.setColor(new Color(0x1E3A8A));
+            g2.fillRect(0, 0, 80, 80);
+            g2.dispose();
+            byte[] origAvatar = SmartCardService.compressAvatar(img);
+            svc.saveAvatar(origAvatar);
+            svc.topUp(200_000);
+            svc.ejectCard();
+
+            // 2. Cach 2 — Admin nap tien truc tiep vao file EEPROM tren o cung (KHONG can PIN chu the)
+            SmartCardService.AdminTopUpResult res1 = SmartCardService.adminTopUpOnDisk(tempFile, 350_000);
+            assertNotNull(res1);
+            assertNotNull(res1.summary);
+            assertEquals(550_000, res1.summary.balance);
+            assertNotNull(res1.rsaSignatureBase64);
+            assertFalse(res1.rsaSignatureBase64.isEmpty());
+
+            // Sai khoa Quan tri (Slot 3) -> bi chan voi SW_KEY_UNWRAP_FAILED
+            SmartCardService.CardException wrongAdminEx = assertThrows(
+                    SmartCardService.CardException.class,
+                    () -> SmartCardService.adminTopUpOnDisk(
+                            tempFile, "WRONG-ADMIN-SECRET".getBytes(java.nio.charset.StandardCharsets.UTF_8), 100_000));
+            assertEquals(CardConstants.SW_KEY_UNWRAP_FAILED & 0xFFFF, wrongAdminEx.sw);
+
+            // 3. Mo phong khoi dong lai POS -> doc lai the: so du 550k, Ring Buffer co TX_TOP_UP, du lieu + anh nguyen ven
+            SmartCardService svc2 = new SmartCardService();
+            svc2.switchCardFile(tempFile);
+            svc2.verifyPin("123456");
+            assertEquals(550_000, svc2.getSummary().balance);
+            assertEquals("Nguyen Van Nap", svc2.readPersonalInfo().fullName);
+            assertArrayEquals(origAvatar, svc2.readAvatar());
+            List<CardModels.CardTxRecord> history = svc2.getOnCardTxHistory();
+            assertEquals(2, history.size());
+            assertEquals(CardConstants.TX_TOP_UP, history.get(0).type);
+            assertEquals(350_000, history.get(0).amount);
+
+            // 4. Admin nap tiep truc tiep khi the dang cam tren dau doc POS
+            SmartCardService.AdminTopUpResult res2 = svc2.adminTopUpInsertedCard(150_000);
+            assertEquals(700_000, res2.summary.balance);
+            assertNotNull(res2.rsaSignatureBase64);
+
+            // The dang bi khoa -> tu choi nap tien voi SW_CARD_LOCKED
+            svc2.lockCardEmergency();
+            SmartCardService.CardException lockedEx = assertThrows(
+                    SmartCardService.CardException.class,
+                    () -> svc2.adminTopUpInsertedCard(50_000));
+            assertEquals(CardConstants.SW_CARD_LOCKED & 0xFFFF, lockedEx.sw);
+            svc2.ejectCard();
+
+            // 5. Cach 1 — Kiem tra bao mat PayOS QR (chong gian lan tu xac nhan):
+            // 5a. Thieu khoa PayOS -> TU CHOI tao phien QR (khong fallback sang QR tu bam xac nhan)
+            com.footballcard.card.TopUpQrService.AdminPaymentConfig noKeyCfg =
+                    new com.footballcard.card.TopUpQrService.AdminPaymentConfig();
+            assertThrows(com.footballcard.card.TopUpQrService.TopUpQrException.class,
+                    () -> com.footballcard.card.TopUpQrService.createVerifiedPayOsSession(noKeyCfg, "FC-2026-0999", 500_000));
+
+            // 5b. So tien duoi muc toi thieu PayOS (2.000 VND) -> bi tu choi
+            com.footballcard.card.TopUpQrService.AdminPaymentConfig dummyKeyCfg =
+                    new com.footballcard.card.TopUpQrService.AdminPaymentConfig();
+            dummyKeyCfg.payosClientId = "cid";
+            dummyKeyCfg.payosApiKey = "key";
+            dummyKeyCfg.payosChecksumKey = "checksum";
+            assertThrows(com.footballcard.card.TopUpQrService.TopUpQrException.class,
+                    () -> com.footballcard.card.TopUpQrService.createVerifiedPayOsSession(dummyKeyCfg, "FC-2026-0999", 1_000));
+
+            // 5c. Kiem tra doi soat trang thai tu PayOS: CHI cho phep cong tien khi PAID + khop orderCode + du tien
+            long orderCode = 1735400000123L;
+            String pendingJson = "{\"code\":\"00\",\"desc\":\"success\",\"data\":{\"orderCode\":1735400000123,\"amount\":500000,\"amountPaid\":0,\"amountRemaining\":500000,\"status\":\"PENDING\"}}";
+            assertFalse(com.footballcard.card.TopUpQrService.parsePayOsStatusResponse(pendingJson)
+                    .isBankConfirmedPaid(orderCode, 500_000));
+
+            String partialJson = "{\"code\":\"00\",\"desc\":\"success\",\"data\":{\"orderCode\":1735400000123,\"amount\":500000,\"amountPaid\":200000,\"amountRemaining\":300000,\"status\":\"PENDING\"}}";
+            assertFalse(com.footballcard.card.TopUpQrService.parsePayOsStatusResponse(partialJson)
+                    .isBankConfirmedPaid(orderCode, 500_000));
+
+            String cancelledJson = "{\"code\":\"00\",\"desc\":\"success\",\"data\":{\"orderCode\":1735400000123,\"amount\":500000,\"amountPaid\":0,\"amountRemaining\":500000,\"status\":\"CANCELLED\"}}";
+            assertFalse(com.footballcard.card.TopUpQrService.parsePayOsStatusResponse(cancelledJson)
+                    .isBankConfirmedPaid(orderCode, 500_000));
+
+            String underpaidJson = "{\"code\":\"00\",\"desc\":\"success\",\"data\":{\"orderCode\":1735400000123,\"amount\":500000,\"amountPaid\":100000,\"amountRemaining\":0,\"status\":\"PAID\"}}";
+            assertFalse(com.footballcard.card.TopUpQrService.parsePayOsStatusResponse(underpaidJson)
+                    .isBankConfirmedPaid(orderCode, 500_000));
+
+            String paidJson = "{\"code\":\"00\",\"desc\":\"success\",\"data\":{\"orderCode\":1735400000123,\"amount\":500000,\"amountPaid\":500000,\"amountRemaining\":0,\"status\":\"PAID\",\"transactions\":[{\"reference\":\"FT2612290001\",\"amount\":500000,\"transactionDateTime\":\"2026-12-29 00:35:00\"}]}}";
+            com.footballcard.card.TopUpQrService.PaymentVerificationResult verified =
+                    com.footballcard.card.TopUpQrService.parsePayOsStatusResponse(paidJson);
+            assertTrue(verified.isBankConfirmedPaid(orderCode, 500_000));
+            assertFalse(verified.isBankConfirmedPaid(999999L, 500_000)); // sai orderCode bi chan
+            assertEquals("FT2612290001", verified.transactionRef);
+
+            String hmac = com.footballcard.card.TopUpQrService.hmacSha256Hex("secret-key", "amount=500000");
+            assertEquals(64, hmac.length());
+            assertEquals("MB Bank", com.footballcard.card.TopUpQrService.resolveBankNameByBin("970422", "Other"));
+        } finally {
+            Files.deleteIfExists(tempFile);
+        }
+    }
+
+    @Test
+    void testEnvConfigLoadsAdminPasscodeAndPayOsKeysFromEnvFile() throws Exception {
+        Path tempEnv = Files.createTempFile("smartcard-test-", ".env");
+        try {
+            // 1. Ghi file .env mau co comment, gia tri boc ngoac kep va inline comment
+            String sample = ""
+                    + "# File moi truong test\n"
+                    + "ADMIN_PASSCODE=\"SuperSecret@2026\"\n"
+                    + "PAYOS_CLIENT_ID=client_abc_123 # inline comment\n"
+                    + "PAYOS_API_KEY='api_key_xyz_789'\n"
+                    + "PAYOS_CHECKSUM_KEY=checksum_999\n"
+                    + "PAYOS_RETURN_URL=https://example.com/return\n"
+                    + "PAYOS_CANCEL_URL=https://example.com/cancel\n"
+                    + "ADMIN_BANK_ID=VCB\n"
+                    + "ADMIN_BANK_NAME=\"Vietcombank\"\n"
+                    + "ADMIN_BANK_ACCOUNT_NUMBER=0123456789\n"
+                    + "ADMIN_BANK_ACCOUNT_NAME=\"ADMIN TEST\"\n";
+            Files.writeString(tempEnv, sample, java.nio.charset.StandardCharsets.UTF_8);
+
+            com.footballcard.config.EnvConfig.setCustomEnvPath(tempEnv);
+            assertTrue(com.footballcard.config.EnvConfig.isAdminPasscodeConfigured());
+            assertTrue(com.footballcard.config.EnvConfig.verifyAdminPasscode("SuperSecret@2026"));
+            assertFalse(com.footballcard.config.EnvConfig.verifyAdminPasscode("admin123"));
+            assertFalse(com.footballcard.config.EnvConfig.verifyAdminPasscode(""));
+
+            // 2. TopUpQrService doc dung 3 khoa PayOS va URL tu file .env
+            com.footballcard.card.TopUpQrService.AdminPaymentConfig loaded =
+                    com.footballcard.card.TopUpQrService.loadConfig(null);
+            assertTrue(loaded.hasPayOsCredentials());
+            assertEquals("client_abc_123", loaded.payosClientId);
+            assertEquals("api_key_xyz_789", loaded.payosApiKey);
+            assertEquals("checksum_999", loaded.payosChecksumKey);
+            assertEquals("https://example.com/return", loaded.payosReturnUrl);
+            assertEquals("https://example.com/cancel", loaded.payosCancelUrl);
+
+            // 3. Cap nhat khoa qua EnvConfig.updateKeys giu nguyen comment va cac khoa khong cham toi
+            java.util.Map<String, String> updates = new java.util.LinkedHashMap<>();
+            updates.put(com.footballcard.config.EnvConfig.KEY_PAYOS_API_KEY, "new_api_key_555");
+            updates.put(com.footballcard.config.EnvConfig.KEY_ADMIN_PASSCODE, "NewAdmin#99");
+            com.footballcard.config.EnvConfig.updateKeys(tempEnv, updates);
+
+            assertTrue(com.footballcard.config.EnvConfig.verifyAdminPasscode("NewAdmin#99"));
+            assertFalse(com.footballcard.config.EnvConfig.verifyAdminPasscode("SuperSecret@2026"));
+            assertEquals("new_api_key_555", com.footballcard.config.EnvConfig.get(com.footballcard.config.EnvConfig.KEY_PAYOS_API_KEY));
+            assertEquals("client_abc_123", com.footballcard.config.EnvConfig.get(com.footballcard.config.EnvConfig.KEY_PAYOS_CLIENT_ID));
+            String rawContent = Files.readString(tempEnv, java.nio.charset.StandardCharsets.UTF_8);
+            assertTrue(rawContent.contains("# File moi truong test"));
+
+            // 4. Khi ADMIN_PASSCODE rong -> isAdminPasscodeConfigured = false & verify = false
+            java.util.Map<String, String> clearPass = new java.util.LinkedHashMap<>();
+            clearPass.put(com.footballcard.config.EnvConfig.KEY_ADMIN_PASSCODE, "");
+            com.footballcard.config.EnvConfig.updateKeys(tempEnv, clearPass);
+            assertFalse(com.footballcard.config.EnvConfig.isAdminPasscodeConfigured());
+            assertFalse(com.footballcard.config.EnvConfig.verifyAdminPasscode(""));
+        } finally {
+            com.footballcard.config.EnvConfig.setCustomEnvPath(null);
+            Files.deleteIfExists(tempEnv);
+        }
+    }
 }
