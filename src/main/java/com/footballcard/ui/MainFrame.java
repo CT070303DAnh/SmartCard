@@ -4381,6 +4381,7 @@ public class MainFrame extends JFrame {
 
     private void setAdminControlsEnabled(boolean enabled) {
         if (btnBatchIssue != null) btnBatchIssue.setEnabled(enabled);
+        if (btnAdminTopUpSelected != null) btnAdminTopUpSelected.setEnabled(enabled);
         if (btnAdminLockSelected != null) btnAdminLockSelected.setEnabled(enabled);
         if (btnAdminUnlockSelected != null) btnAdminUnlockSelected.setEnabled(enabled);
         if (btnAdminReplaceCard != null) btnAdminReplaceCard.setEnabled(enabled);
