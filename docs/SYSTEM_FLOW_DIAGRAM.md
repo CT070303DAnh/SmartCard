@@ -10,14 +10,15 @@
 ```mermaid
 flowchart TD
     subgraph UI["Tầng Giao Diện POS & Quản Trị (Java Swing + FlatLaf + MigLayout)"]
-        POS["Chế độ Chủ thẻ / Quầy POS\n5 Tab: Chủ thẻ | Nạp & Dịch vụ | Đặt sân | Đổi quà | Bảo mật"]
-        ADMIN["Chế độ Quản trị Admin\nTab Quản trị + Tra cứu thành viên + Hộp thoại Xem/Sửa chi tiết"]
+        POS["Chế độ Chủ thẻ / Quầy POS\n5 Tab: Chủ thẻ | Nạp & Dịch vụ (QR PayOS) | Đặt sân | Đổi quà | Bảo mật"]
+        ADMIN["Chế độ Quản trị Admin (xác thực .env)\nTab Quản trị | Hộp thoại VIEW/EDIT/TOPUP | Cấu hình QR/PayOS"]
         CARD_UI["Thẻ trực quan & Trạng thái Live\nAvatar 48x48 | Số dư & Hạng | Ký số RSA-1024"]
     end
 
-    subgraph SVC["Tầng Dịch Vụ & Bảo Mật (Java 17)"]
-        SCS["SmartCardService\n- Giao tiếp APDU (19 INS)\n- Xác thực ký số RSA mọi thao tác\n- Nén ảnh ImageIO & Chunking 200B\n- Validate SĐT / Ngày sinh\n- Lưu/Nạp EEPROM atomic (.tmp -> .eeprom)"]
-        FBS["FirebaseSyncService\n- Kiểm tra thẻ báo mất/khóa Cloud\n- Lấy cardPublicKey đối chiếu chống giả mạo\n- Đồng bộ users, bookings, services, rewards, card_transactions"]
+    subgraph SVC["Tầng Dịch Vụ, Thanh Toán & Cấu Hình (Java 17)"]
+        SCS["SmartCardService\n- Giao tiếp APDU (19 INS) & Admin Slot 3 Top-Up\n- Xác thực ký số RSA mọi thao tác\n- Nén ảnh ImageIO & Chunking 200B\n- Validate SĐT / Ngày sinh & Atomic FBC4"]
+        PAYOS_SVC["TopUpQrService & EnvConfig\n- Đọc/ghi .env (ADMIN_PASSCODE, 3 khóa PayOS)\n- PayOS API v2 (POST/GET/cancel, HMAC-SHA256)\n- Đối soát PAID + amountPaid >= amount (chống tự XN)"]
+        FBS["FirebaseSyncService\n- Kiểm tra thẻ báo mất/khóa & cardPublicKey Cloud\n- Đồng bộ users, bookings, services, rewards,\n  card_transactions, app_config/admin_payment"]
     end
 
     subgraph CHIP["Tầng Chip Thẻ Thông Minh (jCardSim 3.0.5 — FootballMemberApplet)"]
@@ -25,16 +26,20 @@ flowchart TD
         KDF["KDF Iterated SHA-256 (1.000 vòng)\n+ 3 Khe bọc Master Key (PIN / PUK / Admin)\n+ sessionMasterKey (TRANSIENT_RESET RAM)"]
         AES["Mã hóa AES-128-CBC\n- Hồ sơ cá nhân (<= 224B)\n- Ảnh đại diện JPEG (<= 6.144B)"]
         RSA["RSA-1024 nội bộ chip\n- Private Key bí mật tuyệt đối\n- INS_SIGN_CHALLENGE (SHA1withRSA)"]
-        FIN["Ví thẻ & Tích điểm\n- Balance, Points, TotalSpent, Tier\n- Ring Buffer 5 giao dịch (65B)"]
+        FIN["Ví thẻ & Tích điểm\n- Balance, Points, TotalSpent, Tier\n- Ring Buffer 5 giao dịch (65B) & adminTopUp"]
     end
 
-    subgraph STORAGE["Tầng Lưu Trữ 2 Tầng"]
+    subgraph STORAGE["Tầng Lưu Trữ & Cổng Thanh Toán Ngoài"]
+        ENV_FILE[("File môi trường (.env)\nADMIN_PASSCODE & 3 khóa PayOS\n(Bị .gitignore bỏ qua)")]
         EEPROM[("EEPROM cục bộ (FBC4)\ndata/cards/<cardId>.eeprom\n(KHÔNG chứa Master Key bản rõ)")]
+        PAYOS_API[("PayOS API v2 & Ngân hàng Admin\nXác nhận tiền thật đã vào tài khoản")]
         CLOUD[("Firebase Cloud Firestore\nĐồng bộ Realtime với App Android")]
     end
 
     POS --> SCS
+    POS --> PAYOS_SVC
     ADMIN --> SCS
+    ADMIN --> PAYOS_SVC
     POS --> FBS
     ADMIN --> FBS
     CARD_UI <--> SCS
@@ -46,6 +51,8 @@ flowchart TD
     PIN_PUK -->|"Mở / Bọc lại khe khóa"| KDF
     KDF -->|"Nạp MK vào RAM"| AES
 
+    PAYOS_SVC <-->|"Reload / Update"| ENV_FILE
+    PAYOS_SVC <-->|"HTTPS JSON + HMAC"| PAYOS_API
     SCS <-->|"Export / Import FBC4"| EEPROM
     FBS <-->|"HTTPS / gRPC"| CLOUD
 ```
@@ -81,17 +88,18 @@ flowchart TD
     UNLOCKED --> OP_MENU{"Chọn thao tác nghiệp vụ\n(Mọi thao tác đều tự động Ký số RSA trước khi chạy)"}
     OP_MENU --> OP_READ["Tab Chủ thẻ: Đọc thông tin từ thẻ\nGiải mã AES hồ sơ + ảnh -> Bảng 2 cột"]
     OP_READ --> OP_EDIT["Sửa thông tin & Chọn/Xóa ảnh -> Lưu\nValidate -> Nén JPEG -> Chunking -> AES -> FBC4"]
-    OP_MENU --> OP_TOPUP["Tab Nạp & Dịch vụ: Nạp tiền / Mua dịch vụ\nCộng/Trừ ví -> Tự tính điểm theo Hạng -> Sync Cloud"]
+    OP_MENU --> OP_TOPUP["Tab Nạp & Dịch vụ:\n• Cách 1 — Nạp tiền QR PayOS: Tự động đối soát 3s/lần\n  (KHÔNG nút tự XN; chỉ cộng thẻ khi NH báo PAID đủ tiền)\n• Mua dịch vụ -> Tích điểm theo Hạng -> Sync Cloud"]
     OP_MENU --> OP_BOOK["Tab Đặt sân:\n1. Chọn đơn đặt trước App -> Thanh toán & Check-in\n2. Hoặc thu tiền sân vãng lai (ô trống tự nhập)"]
     OP_MENU --> OP_REWARD["Tab Đổi quà: Đổi quà bằng điểm\nTrừ điểm -> Ghi Ring Buffer & Cloud"]
     OP_MENU --> OP_SEC["Tab Bảo mật: Đổi PIN / Đổi PUK / Khóa khẩn cấp"]
     OP_MENU --> EJECT["Rút thẻ (onEjectCard)\nLưu FBC4 -> Xóa MK & PIN khỏi RAM -> Ẩn toàn bộ UI"]
 
     %% NHÁNH QUẢN TRỊ ADMIN
-    MODE -->|"Đăng nhập Admin\n(Mật khẩu: admin123)"| ADMIN_TAB["Mở Tab Quản trị + Hiện khung Tra cứu ở Tab Chủ thẻ"]
+    MODE -->|"Đăng nhập Admin\n(Đọc ADMIN_PASSCODE từ .env)"| ADMIN_TAB["Mở Tab Quản trị + Hiện khung Tra cứu ở Tab Chủ thẻ"]
     ADMIN_TAB --> ADM_ACT{"Nghiệp vụ Quản trị"}
     ADM_ACT --> ADM_ISSUE["Cấp thẻ hàng loạt\nSinh mã FC-2026-xxxx, PIN 123456, PUK 888888\nGắn cờ đổi lần đầu -> Lưu FBC4 & Sync Cloud"]
-    ADM_ACT --> ADM_DBL["Nhấp đúp 1 dòng người dùng\nMở Khe 3 Admin -> Xem bảng & Sửa hồ sơ/ảnh\nLưu chip + Đồng bộ Firestore"]
+    ADM_ACT --> ADM_DBL["Nhấp đúp 1 dòng / Bấm Nạp tiền thành viên\nMở Khe 3 Admin -> Hộp thoại 3 chế độ:\nVIEW | EDIT (hồ sơ/ảnh) | TOPUP (Cách 2: Nạp tiền trực tiếp)"]
+    ADM_ACT --> ADM_QR["Cấu hình QR / PayOS\nLưu 3 khóa PayOS vào .env\nĐồng bộ STK ngân hàng công khai lên Firestore"]
     ADM_ACT --> ADM_LOCK["Khóa / Mở khóa hàng loạt\n(Tùy chọn Khôi phục khẩn cấp Khe 3\nkhi quên cả PIN lẫn PUK)"]
     ADM_ACT --> ADM_REPLACE["Cấp lại thẻ bị mất\nKhóa vĩnh viễn thẻ cũ -> Tạo thẻ mới\nChuyển nguyên số dư, điểm, tổng chi tiêu & hạng"]
     ADM_ACT --> ADM_CSV["Xuất danh sách CSV (UTF-8 BOM)"]
@@ -215,6 +223,7 @@ flowchart TD
     S2 -->|"Đổi PUK (changePuk)"| REWRAP2["Mở Khe 2 bằng PUK cũ\nBọc lại Khe 2 bằng PUK mới"]
 
     S3 -->|"Admin nhấp đúp Tab Quản trị"| ADM_RW["Mở tạm Khe 3 vào tempKekKey\nĐọc/Sửa hồ sơ & ảnh -> Xóa ngay"]
+    S3 -->|"Admin nạp tiền trực tiếp (Cách 2)\nadminTopUp(adminSecret, amount)"| ADM_TOPUP["Kiểm chứng KCV Khe 3 + Ký RSA\nCộng số dư & ghi TX_TOP_UP (không cần PIN)"]
     S3 -->|"Quên cả PIN lẫn PUK\nadminRecoverPinAndPuk()"| ADM_REC["Mở Khe 3 lấy lại MK gốc\nĐặt lại PIN & PUK mới\nBọc lại cả Khe 1 & Khe 2\nBật cờ đổi PIN/PUK lần đầu"]
 ```
 
@@ -248,4 +257,63 @@ stateDiagram-v2
     DaCam_ChuaPIN --> ChuaCamThe: Rút thẻ (Lưu FBC4)
     DaXacThuc_ChoDoc --> ChuaCamThe: Rút thẻ (Lưu FBC4 + Xóa MK RAM)
     DaDocBang_SanSang --> ChuaCamThe: Rút thẻ (Lưu FBC4 + Xóa MK RAM)
+```
+
+---
+
+## 7. Sơ đồ tuần tự: Luồng nạp tiền 2 cách (PayOS QR đối soát ngân hàng & Admin nạp trực tiếp)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Actor as Chủ thẻ / Admin
+    participant UI as MainFrame (Swing)
+    participant ENV as EnvConfig (.env)
+    participant QR as TopUpQrService
+    participant PAYOS as PayOS API v2 (Ngân hàng Admin)
+    participant SVC as SmartCardService
+    participant CHIP as FootballMemberApplet
+    participant FB as FirebaseSyncService
+
+    Note over Actor,FB: CÁCH 1 — CHỦ THẺ NẠP TIỀN QUA MÃ QR PAYOS (TỰ ĐỘNG ĐỐI SOÁT NGÂN HÀNG)
+    Actor->>UI: Nhập số tiền (>= 2.000 VND) -> Bấm "Tạo mã QR nạp tiền"
+    UI->>ENV: reload() & đọc PAYOS_CLIENT_ID / API_KEY / CHECKSUM_KEY
+    alt Thiếu 1 trong 3 khóa PayOS trong .env
+        UI-->>Actor: Từ chối tạo QR — Yêu cầu cấu hình .env hoặc nhờ Admin nạp (Cách 2)
+    else Đủ khóa PayOS
+        UI->>QR: createVerifiedPayOsSession(cfg, cardId, amount)
+        QR->>PAYOS: POST /v2/payment-requests (ký HMAC-SHA256, expiredAt = +15 phút)
+        PAYOS-->>QR: code=00, orderCode, qrCode (EMVCo), accountNumber, checkoutUrl
+        QR->>QR: Xác minh khớp orderCode, amount & qrCode không rỗng
+        QR-->>UI: TopUpQrSession -> Mở hộp thoại QR (KHÔNG có nút tự xác nhận)
+        UI->>QR: fetchScannablePayOsQrImage(qrRawData) -> Hiển thị mã QR thật
+        Actor->>PAYOS: Quét QR chuyển khoản từ ứng dụng Ngân hàng
+        loop Tự động mỗi 3 giây (hoặc bấm "Kiểm tra giao dịch")
+            UI->>QR: verifyPayOsPayment(cfg, orderCode)
+            QR->>PAYOS: GET /v2/payment-requests/{orderCode}
+            PAYOS-->>QR: status, amountPaid, amountRemaining, transactions[0].reference
+            alt status == PAID && khớp orderCode && amountPaid >= amount && amountRemaining <= 0
+                UI->>SVC: completeUserQrTopUp() -> cardService.topUp(amount)
+                SVC->>CHIP: INS_SIGN_CHALLENGE (TOP_UP) -> Verify RSA-1024 OK
+                SVC->>CHIP: INS_TOP_UP (0x30) -> Cộng balance + Ring Buffer + Lưu atomic FBC4
+                UI->>FB: syncCardToUser() + recordCardTransaction(orderCode, bankRef, rsaSig)
+                UI-->>Actor: Thông báo "NGÂN HÀNG ĐÃ NHẬN TIỀN — NẠP THẺ THÀNH CÔNG!"
+            else PENDING / Chuyển thiếu / Đóng hộp thoại
+                UI-->>Actor: Giữ trạng thái chờ (hoặc gọi POST .../cancel nếu bấm Hủy)
+            end
+        end
+    end
+
+    Note over Actor,FB: CÁCH 2 — ADMIN NẠP TIỀN TRỰC TIẾP TẠI TAB QUẢN TRỊ (KHÔNG CẦN PIN CHỦ THẺ)
+    Actor->>UI: Đăng nhập Admin -> Xác minh ADMIN_PASSCODE trong .env (MessageDigest.isEqual)
+    Actor->>UI: Chọn thành viên bấm "Nạp tiền thành viên" (hoặc nhấp đúp -> "Nạp tiền vào thẻ")
+    Actor->>UI: Nhập số tiền & ghi chú -> Bấm "Cộng tiền vào thẻ" -> Xác nhận
+    UI->>SVC: adminTopUpInsertedCard(amount) hoặc adminTopUpOnDisk(cardFile, amount)
+    SVC->>CHIP: INS_SIGN_CHALLENGE (ADMIN_TOP_UP) -> Verify RSA-1024 OK
+    SVC->>CHIP: adminTopUp(ADMIN_RECOVERY_SECRET, amount, nowSec)
+    CHIP->>CHIP: Kiểm tra !cardLocked + Xác thực KCV Khe 3 (Admin Slot)
+    CHIP->>CHIP: Cộng balance + Ghi Ring Buffer TX_TOP_UP + Xóa biến tạm
+    SVC->>SVC: Lưu atomic FBC4 xuống data/cards/<cardId>.eeprom
+    UI->>FB: syncCardToUser() + recordCardTransaction(note, rsaSignature)
+    UI-->>Actor: Cập nhật số dư trên bảng Quản trị / POS & báo thành công
 ```
